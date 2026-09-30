@@ -3,192 +3,165 @@ API Routes for OMR Checker
 Defines all REST API endpoints
 """
 
-from flask import Blueprint, request, jsonify, send_file
-from werkzeug.utils import secure_filename
-import os
 import json
+import os
 import time
-from io import BytesIO
-import base64
 
+from flask import Blueprint, jsonify, request
+
+from api.review import annotate_review
 from api.utils import (
-    allowed_file,
-    save_uploaded_file,
-    validate_template_json,
+    DEFAULT_MAX_IMAGES,
+    ApiError,
+    create_csv_response,
+    env_int,
+    load_json_bytes,
+    parse_bool,
+    read_image_upload,
+    resolve_allowed_directory,
+    unique_names,
     validate_config_json,
-    cleanup_temp_files,
-    create_csv_response
+    validate_template_json,
 )
-from src.api_adapter import process_omr_image, process_omr_batch, process_dir_for_api
+from src.api_adapter import process_dir_for_api, process_omr_batch, process_omr_image
+
+api_blueprint = Blueprint("api", __name__)
+
+DEFAULTS_DIR = os.path.join(os.path.dirname(__file__), "defaults")
 
 
-api_blueprint = Blueprint('api', __name__)
-
-
-@api_blueprint.route('/omr/process', methods=['POST'])
+@api_blueprint.route("/omr/process", methods=["POST"])
 def process_omr():
     """
     Process single or multiple OMR images
 
     Accepts:
         - File uploads (multipart/form-data):
-            - image: OMR image file(s)
+            - image: OMR image file(s) (png/jpg, at most OMR_MAX_IMAGES)
             - template: template.json file or JSON in form field
             - config: config.json file or JSON in form field (optional)
             - marker: marker image file (optional)
-        - Directory path (JSON):
-            - directory: path to directory containing images and configs
+        - Directory path (JSON, only when OMR_ALLOWED_DIR is set):
+            - directory: path below OMR_ALLOWED_DIR
 
     Returns:
-        - JSON response with detected answers
+        - JSON response with detected answers and a ``review`` block
+          (``review_count``/``review_queue`` for batches)
         - Optional: processed images as base64
         - Optional: CSV download
     """
     start_time = time.time()
-    temp_files = []
 
-    try:
-        # Check if request is file upload or directory path
-        if request.content_type and 'multipart/form-data' in request.content_type:
-            # File upload mode
-            result = _process_file_upload(request, temp_files)
-        elif request.is_json:
-            # Directory path mode
-            result = _process_directory_path(request)
-        else:
-            return jsonify({
-                'status': 'error',
-                'message': 'Invalid request format. Use multipart/form-data for file uploads or JSON for directory path.'
-            }), 400
+    # Uploads are only held in memory, so there is no temp file to clean up
+    if request.content_type and "multipart/form-data" in request.content_type:
+        result = _process_file_upload()
+    elif request.is_json:
+        result = _process_directory_path()
+    else:
+        raise ApiError(
+            400,
+            "invalid_request_format",
+            "Invalid request format. Use multipart/form-data for file uploads "
+            "or JSON for directory path.",
+        )
 
-        # Add processing time
-        result['processing_time'] = round(time.time() - start_time, 2)
+    result["processing_time"] = round(time.time() - start_time, 2)
 
-        # Handle CSV download if requested
-        if request.args.get('format') == 'csv' or request.form.get('format') == 'csv':
-            return create_csv_response(result)
+    if request.args.get("format") == "csv" or request.form.get("format") == "csv":
+        return create_csv_response(result)
 
-        return jsonify(result), 200
-
-    except Exception as e:
-        return jsonify({
-            'status': 'error',
-            'message': str(e),
-            'processing_time': round(time.time() - start_time, 2)
-        }), 500
-
-    finally:
-        # Cleanup temporary files
-        cleanup_temp_files(temp_files)
+    return jsonify(result), 200
 
 
-def _process_file_upload(request, temp_files):
+def _read_json_part(files_key, form_key, default_name, what, required):
+    """JSON object from an uploaded file, a form field or the api/defaults copy"""
+    upload = request.files.get(files_key)
+    if upload:
+        return load_json_bytes(upload.read(), what)
+    if form_key in request.form:
+        return load_json_bytes(request.form[form_key].encode("utf-8"), what)
+
+    default_path = os.path.join(DEFAULTS_DIR, default_name)
+    if os.path.exists(default_path):
+        with open(default_path, "rb") as f:
+            return load_json_bytes(f.read(), what)
+    if required:
+        raise ApiError(
+            400, "missing_template", f"No {what} provided and default not found"
+        )
+    return None
+
+
+def _process_file_upload():
     """Handle file upload processing"""
-    # Validate required files
-    if 'image' not in request.files:
-        raise ValueError('No image file provided')
+    image_files = request.files.getlist("image")
+    if not image_files:
+        raise ApiError(400, "missing_image", "No image file provided")
 
-    # Get uploaded files
-    image_files = request.files.getlist('image')
-    template_file = request.files.get('template')
-    config_file = request.files.get('config')
-    marker_file = request.files.get('marker')
+    max_images = env_int("OMR_MAX_IMAGES", DEFAULT_MAX_IMAGES)
+    if len(image_files) > max_images:
+        raise ApiError(
+            413,
+            "too_many_images",
+            f"Too many images. Maximum per request is {max_images}.",
+        )
 
-    # Validate image files
+    # Options first: cheap to reject before any decoding work
+    include_image = parse_bool(request.form.get("include_image"), "include_image")
+    auto_align = parse_bool(request.form.get("auto_align"), "auto_align")
+
+    images_data, file_names = [], []
     for img in image_files:
-        if not allowed_file(img.filename, ['png', 'jpg', 'jpeg']):
-            raise ValueError(f'Invalid image file: {img.filename}')
+        data, name = read_image_upload(img)
+        images_data.append(data)
+        file_names.append(name)
+    file_names = unique_names(file_names)
 
-    # Get template from file or form field, or use default
-    if template_file:
-        template_data = json.load(template_file)
-    elif 'template' in request.form:
-        template_data = json.loads(request.form['template'])
-    else:
-        # Use default template from api/defaults folder
-        default_template_path = os.path.join(
-            os.path.dirname(__file__),
-            'defaults',
-            'template.json'
+    template_data = _read_json_part(
+        "template", "template", "template.json", "template", True
+    )
+    template_check = validate_template_json(template_data, return_details=True)
+    if not template_check["valid"]:
+        raise ApiError(
+            400,
+            "invalid_template",
+            "Template is invalid",
+            details=template_check["errors"],
         )
-        if os.path.exists(default_template_path):
-            with open(default_template_path, 'r') as f:
-                template_data = json.load(f)
-        else:
-            raise ValueError('No template provided and default template not found')
 
-    # Validate template
-    validate_template_json(template_data)
+    config_data = _read_json_part("config", "config", "config.json", "config", False)
+    if config_data is not None and not validate_config_json(config_data):
+        raise ApiError(400, "invalid_config", "Config is invalid")
 
-    # Get config from file or form field, or use default
-    config_data = None
-    if config_file:
-        config_data = json.load(config_file)
-    elif 'config' in request.form:
-        config_data = json.loads(request.form['config'])
-    else:
-        # Use default config from api/defaults folder
-        default_config_path = os.path.join(
-            os.path.dirname(__file__),
-            'defaults',
-            'config.json'
-        )
-        if os.path.exists(default_config_path):
-            from src.utils.parsing import open_config_with_defaults
-            config_data = open_config_with_defaults(default_config_path)
+    # Never let a client pick the marker path; the adapter gets marker bytes only
+    for processor in template_data.get("preProcessors") or []:
+        if isinstance(processor, dict) and isinstance(processor.get("options"), dict):
+            processor["options"].pop("relativePath", None)
 
-    if config_data:
-        validate_config_json(config_data)
-
-    # Get marker image data if provided, or use default
     marker_data = None
+    marker_file = request.files.get("marker")
     if marker_file:
-        marker_data = marker_file.read()
-        temp_files.append(marker_data)
-    else:
-        # Use default marker from api/defaults folder if template uses CropOnMarkers
-        if 'preProcessors' in template_data:
-            for processor in template_data['preProcessors']:
-                if processor.get('name') == 'CropOnMarkers':
-                    default_marker_path = os.path.join(
-                        os.path.dirname(__file__),
-                        'defaults',
-                        'omr_marker.jpg'
-                    )
-                    if os.path.exists(default_marker_path):
-                        with open(default_marker_path, 'rb') as f:
-                            marker_data = f.read()
-                    break
+        marker_data, _ = read_image_upload(marker_file, "marker")
+    elif any(
+        isinstance(p, dict) and p.get("name") == "CropOnMarkers"
+        for p in template_data.get("preProcessors") or []
+    ):
+        default_marker_path = os.path.join(DEFAULTS_DIR, "omr_marker.jpg")
+        if os.path.exists(default_marker_path):
+            with open(default_marker_path, "rb") as f:
+                marker_data = f.read()
 
-    # Get options
-    include_image = request.form.get('include_image', 'false').lower() == 'true'
-    auto_align = request.form.get('auto_align', 'false').lower() == 'true'
-
-    # Process single or multiple images
-    if len(image_files) == 1:
-        # Single image processing
-        image_data = image_files[0].read()
-        temp_files.append(image_data)
-
+    if len(images_data) == 1:
         result = process_omr_image(
-            image_data=image_data,
+            image_data=images_data[0],
             template_data=template_data,
             config_data=config_data,
             marker_data=marker_data,
-            file_name=image_files[0].filename,
+            file_name=file_names[0],
             include_image=include_image,
-            auto_align=auto_align
+            auto_align=auto_align,
         )
     else:
-        # Multiple images processing
-        images_data = []
-        file_names = []
-        for img_file in image_files:
-            img_data = img_file.read()
-            images_data.append(img_data)
-            file_names.append(img_file.filename)
-            temp_files.append(img_data)
-
         result = process_omr_batch(
             images_data=images_data,
             file_names=file_names,
@@ -196,40 +169,44 @@ def _process_file_upload(request, temp_files):
             config_data=config_data,
             marker_data=marker_data,
             include_images=include_image,
-            auto_align=auto_align
+            auto_align=auto_align,
         )
 
-    return result
+    return annotate_review(result, template_data)
 
 
-def _process_directory_path(request):
-    """Handle directory path processing"""
-    data = request.get_json()
+def _process_directory_path():
+    """Handle directory path processing (opt-in via OMR_ALLOWED_DIR)"""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise ApiError(400, "invalid_json", "Request body must be a JSON object")
+    if "directory" not in data:
+        raise ApiError(400, "missing_directory", "No directory path provided")
 
-    if 'directory' not in data:
-        raise ValueError('No directory path provided')
+    directory = resolve_allowed_directory(data["directory"])
+    include_image = parse_bool(data.get("include_image"), "include_image")
+    auto_align = parse_bool(data.get("auto_align"), "auto_align")
 
-    directory = data['directory']
-
-    # Validate directory exists
-    if not os.path.isdir(directory):
-        raise ValueError(f'Directory not found: {directory}')
-
-    # Get options
-    include_image = data.get('include_image', False)
-    auto_align = data.get('auto_align', False)
-
-    # Process directory
     result = process_dir_for_api(
-        input_dir=directory,
-        include_images=include_image,
-        auto_align=auto_align
+        input_dir=directory, include_images=include_image, auto_align=auto_align
     )
+    if result.get("status") == "error" and "results" not in result:
+        raise ApiError(
+            400,
+            "invalid_directory",
+            result.get("message", "Directory cannot be processed"),
+        )
 
-    return result
+    template_data = None
+    try:
+        with open(os.path.join(directory, "template.json"), "rb") as f:
+            template_data = json.loads(f.read())
+    except (OSError, ValueError):
+        pass  # only used to group identity fields for review flags
+    return annotate_review(result, template_data)
 
 
-@api_blueprint.route('/omr/batch', methods=['POST'])
+@api_blueprint.route("/omr/batch", methods=["POST"])
 def batch_process():
     """
     Batch process multiple OMR images with aggregated results
@@ -242,7 +219,7 @@ def batch_process():
     return process_omr()
 
 
-@api_blueprint.route('/omr/validate-template', methods=['POST'])
+@api_blueprint.route("/omr/validate-template", methods=["POST"])
 def validate_template():
     """
     Validate template.json structure
@@ -254,49 +231,25 @@ def validate_template():
     Returns:
         - Validation result with errors/warnings
     """
-    try:
-        # Get template from request
-        if request.is_json:
-            template_data = request.get_json()
-        elif 'template' in request.files:
-            template_file = request.files['template']
-            template_data = json.load(template_file)
-        else:
-            return jsonify({
-                'status': 'error',
-                'message': 'No template provided'
-            }), 400
+    if request.is_json:
+        template_data = request.get_json(silent=True)
+        if not isinstance(template_data, dict):
+            raise ApiError(400, "invalid_json", "Request body must be a JSON object")
+    elif "template" in request.files:
+        template_data = load_json_bytes(request.files["template"].read(), "template")
+    else:
+        raise ApiError(400, "missing_template", "No template provided")
 
-        # Validate template
-        validation_result = validate_template_json(template_data, return_details=True)
+    validation_result = validate_template_json(template_data, return_details=True)
 
-        return jsonify({
-            'status': 'success',
-            'valid': validation_result['valid'],
-            'errors': validation_result.get('errors', []),
-            'warnings': validation_result.get('warnings', [])
-        }), 200
-
-    except Exception as e:
-        return jsonify({
-            'status': 'error',
-            'message': str(e)
-        }), 500
-
-
-@api_blueprint.errorhandler(413)
-def request_entity_too_large(error):
-    """Handle file too large error"""
-    return jsonify({
-        'status': 'error',
-        'message': 'File too large. Maximum size is 50MB.'
-    }), 413
-
-
-@api_blueprint.errorhandler(400)
-def bad_request(error):
-    """Handle bad request error"""
-    return jsonify({
-        'status': 'error',
-        'message': 'Bad request'
-    }), 400
+    return (
+        jsonify(
+            {
+                "status": "success",
+                "valid": validation_result["valid"],
+                "errors": validation_result.get("errors", []),
+                "warnings": validation_result.get("warnings", []),
+            }
+        ),
+        200,
+    )

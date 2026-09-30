@@ -211,13 +211,30 @@ Adjust processing parameters in `config.json`:
 ```
 
 ### Error Response
+Every error (400/404/405/413/500) has the same shape:
 ```json
 {
   "status": "error",
-  "message": "Error description",
-  "processing_time": 0.12
+  "error_code": "invalid_image",
+  "message": "Error description"
 }
 ```
+A per-image failure inside a 200 response uses `error_code: "processing_failed"`
+and a generic message; the detail is only written to the server log.
+
+### Environment Settings
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `OMR_MAX_IMAGES` | `100` | Max images per request (413 above it) |
+| `OMR_MAX_IMAGE_PIXELS` | `50000000` | Max width x height per uploaded image, and max template `pageDimensions` area (400 `invalid_image` / `invalid_template` above it) |
+| `OMR_ALLOWED_DIR` | unset | Directory mode is disabled (403) unless set; requests must resolve inside it |
+| `OMR_CORS_ORIGINS` | unset | Comma separated allowed origins; same-origin only when unset |
+| `OMR_REVIEW_THRESHOLD` | `0.5` | Confidence below this flags a sheet for manual review |
+| `OMR_DEBUG` | off | `1` enables the Flask debugger (never in production) |
+
+Uploaded templates cannot use `FeatureBasedAlignment` (it reads a server path, 400),
+and `CropOnMarkers.relativePath` is ignored: send the marker as the `marker` file.
 
 ## Advanced Options
 
