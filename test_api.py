@@ -1163,6 +1163,20 @@ def test_long_dotted_field_label_is_not_quadratic(client):
     assert body["valid"] is False  # the schema rejects the label
 
 
+@pytest.mark.parametrize("label", ["q1..3000\n", "q1..100000000\n"])
+def test_trailing_newline_does_not_bypass_field_limit(client, label):
+    import time
+
+    template = _with_labels([label])
+    started = time.monotonic()
+    body = client.post("/api/omr/validate-template", json=template).get_json()
+    response = _post(client, {"image": _image(), "template": json.dumps(template)})
+    assert time.monotonic() - started < 2
+    assert body["valid"] is False
+    assert any(e.startswith("fieldBlocks: too many fields") for e in body["errors"])
+    _assert_error(response, 400, "invalid_template")
+
+
 def test_field_label_range_with_huge_digits_is_rejected(client):
     template = _with_labels(["q1.." + "9" * 5000])
     body = client.post("/api/omr/validate-template", json=template).get_json()

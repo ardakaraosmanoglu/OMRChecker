@@ -65,8 +65,13 @@ def _count_fields(field_labels, limit):
         if not isinstance(label, str):
             continue  # the schema reports it
         # fullmatch like the schema's ^...$: findall is unanchored and O(n^2) on
-        # long labels containing a dot
-        match = re.fullmatch(FIELD_STRING_REGEX_GROUPS, label) if "." in label else None
+        # long labels containing a dot. The schema's "$" also accepts one trailing
+        # newline, which fullmatch does not, so strip it or the limit is bypassed
+        match = (
+            re.fullmatch(FIELD_STRING_REGEX_GROUPS, label.removesuffix("\n"))
+            if "." in label
+            else None
+        )
         if match:
             try:
                 start, end = int(match.group(2)), int(match.group(3))
