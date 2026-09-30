@@ -13,8 +13,13 @@ Two kinds of tests live here:
 
 import io
 import json
+import logging
 import os
+import shutil
+import struct
 import sys
+import tempfile
+import zlib
 from pathlib import Path
 
 import cv2
@@ -78,138 +83,69 @@ def test_validate_template():
     print("✓ Template validation passed")
 
 
+def _sample_files():
+    sample = Path("samples/sample1")
+    image = next((sample / "MobileCamera").glob("*.jpg"), None)
+    if image is None:
+        pytest.skip("samples/sample1 missing")
+    return sample, image
+
+
 @live
 def test_process_with_directory():
-    """Test processing with directory path"""
-    print("\n=== Testing Directory Path Processing ===")
+    """Directory mode on a live server (needs OMR_ALLOWED_DIR to contain the cwd)"""
+    sample, image = _sample_files()
+    work = Path(tempfile.mkdtemp(dir=os.getcwd(), prefix="qa_dir_"))
+    try:
+        for name in ("template.json", "config.json", "omr_marker.jpg"):
+            shutil.copy(sample / name, work / name)
+        shutil.copy(image, work / image.name)
 
-    input_dir = "inputs"
-
-    if not os.path.exists(input_dir):
-        print(f"✗ Input directory not found: {input_dir}")
-        return
-
-    # Check if required files exist
-    required_files = ["template.json", "config.json"]
-    missing_files = [
-        f for f in required_files if not os.path.exists(os.path.join(input_dir, f))
-    ]
-
-    if missing_files:
-        print(f"✗ Missing required files in {input_dir}: {missing_files}")
-        return
-
-    # Get image files
-    image_files = list(Path(input_dir).glob("*.jpg")) + list(
-        Path(input_dir).glob("*.png")
-    )
-    image_files = [f for f in image_files if "marker" not in f.name.lower()]
-
-    if not image_files:
-        print(f"✗ No image files found in {input_dir}")
-        return
-
-    print(f"Found {len(image_files)} image(s) in {input_dir}")
-
-    data = {
-        "directory": os.path.abspath(input_dir),
-        "include_image": False,
-        "auto_align": False,
-    }
-
-    response = requests.post(
-        f"{BASE_URL}/api/omr/process",
-        json=data,
-        headers={"Content-Type": "application/json"},
-    )
-
-    print(f"Status Code: {response.status_code}")
-
-    if response.status_code == 200:
+        response = requests.post(
+            f"{BASE_URL}/api/omr/process", json={"directory": work.name}
+        )
+        if response.json().get("error_code") == "directory_mode_disabled":
+            pytest.skip("server runs without OMR_ALLOWED_DIR")
+        assert response.status_code == 200, response.text
         result = response.json()
-        print(f"Total Images: {result.get('total', 1)}")
-        print(f"Successful: {result.get('successful', 1)}")
-        print(f"Failed: {result.get('failed', 0)}")
-        print(f"Processing Time: {result.get('processing_time')} seconds")
-
-        # Show first result
-        if "results" in result and result["results"]:
-            first_result = result["results"][0]
-            print(f"\nFirst Result:")
-            print(f"  File: {first_result['file_name']}")
-            print(f"  Status: {first_result['status']}")
-            if first_result["status"] == "success":
-                print(f"  Responses: {list(first_result['response'].items())[:5]}...")
-        elif "response" in result:
-            print(f"\nResult:")
-            print(f"  File: {result['file_name']}")
-            print(f"  Responses: {list(result['response'].items())[:5]}...")
-
-        print("✓ Directory processing passed")
-    else:
-        print(f"✗ Request failed: {response.text}")
+        items = result.get("results") or [result]
+        assert items and all("review" in item for item in items)
+        assert "review_queue" in result or "review" in result
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 @live
 def test_process_with_file_upload():
-    """Test processing with file upload"""
-    print("\n=== Testing File Upload Processing ===")
+    """File upload on a live server: 200 + review block, sanitized name echoed"""
+    sample, image = _sample_files()
+    with open(image, "rb") as img, open(sample / "template.json", "rb") as tpl, open(
+        sample / "omr_marker.jpg", "rb"
+    ) as marker:
+        response = requests.post(
+            f"{BASE_URL}/api/omr/process",
+            files={"image": img, "template": tpl, "marker": marker},
+            data={"include_image": "false", "auto_align": "false"},
+        )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["file_name"] == image.name
+    assert "review" in result
+    assert result["status"] == "success" or result["error_code"] == "processing_failed"
 
-    # Find image file
-    input_dir = "inputs"
-    image_files = list(Path(input_dir).glob("*.jpg")) + list(
-        Path(input_dir).glob("*.png")
+
+@live
+def test_live_error_shape_and_cors():
+    """Errors are uniform JSON and foreign origins get no CORS header"""
+    response = requests.post(
+        f"{BASE_URL}/api/omr/process",
+        files={"image": ("x.jpg", b"not an image")},
+        headers={"Origin": "https://evil.example"},
     )
-    image_files = [f for f in image_files if "marker" not in f.name.lower()]
-
-    if not image_files:
-        print(f"✗ No image files found in {input_dir}")
-        return
-
-    image_file = image_files[0]
-    template_file = "api/defaults/template.json"
-    config_file = "api/defaults/config.json"
-    marker_file = os.path.join(input_dir, "omr_marker.jpg")
-
-    print(f"Using image: {image_file}")
-
-    files = {
-        "image": open(image_file, "rb"),
-        "template": open(template_file, "rb"),
-        "config": open(config_file, "rb"),
-    }
-
-    # Add marker if exists
-    if os.path.exists(marker_file):
-        files["marker"] = open(marker_file, "rb")
-        print(f"Using marker: {marker_file}")
-
-    data = {"include_image": "false", "auto_align": "false"}
-
-    response = requests.post(f"{BASE_URL}/api/omr/process", files=files, data=data)
-
-    # Close files
-    for f in files.values():
-        f.close()
-
-    print(f"Status Code: {response.status_code}")
-
-    if response.status_code == 200:
-        result = response.json()
-        print(f"File: {result['file_name']}")
-        print(f"Status: {result['status']}")
-        print(f"Processing Time: {result.get('processing_time')} seconds")
-
-        if result["status"] == "success":
-            print(f"Multi-marked: {result['metadata']['multi_marked']}")
-            print(f"Responses (first 10):")
-            for i, (q, ans) in enumerate(list(result["response"].items())[:10]):
-                print(f"  {q}: {ans}")
-            print("✓ File upload processing passed")
-        else:
-            print(f"✗ Processing failed: {result.get('message')}")
-    else:
-        print(f"✗ Request failed: {response.text}")
+    assert response.status_code == 400
+    assert response.json()["error_code"] == "invalid_image"
+    if "Access-Control-Allow-Origin" in response.headers:
+        pytest.skip("server configured with OMR_CORS_ORIGINS")
 
 
 # ---------------------------------------------------------------------------
@@ -582,6 +518,368 @@ def test_real_sample_end_to_end_has_review(client):
         assert set(body["review"]["fields"]) == set(body["response"])
     else:  # pipeline-level failure still gets the uniform error shape
         assert body["review"]["reasons"] == ["processing_error"]
+
+
+# --- QA security pass: upload ----------------------------------------------
+
+
+@pytest.fixture
+def echo_names(monkeypatch):
+    """Replace the OMR pipeline; records the file names the routes pass on"""
+    seen = []
+
+    def single(**kwargs):
+        seen.append(kwargs["file_name"])
+        return _success({"q1": "A"}) | {"file_name": kwargs["file_name"]}
+
+    def batch(**kwargs):
+        seen.extend(kwargs["file_names"])
+        return {
+            "status": "success",
+            "results": [
+                _success({"q1": "A"}) | {"file_name": n} for n in kwargs["file_names"]
+            ],
+        }
+
+    monkeypatch.setattr("api.routes.process_omr_image", single)
+    monkeypatch.setattr("api.routes.process_omr_batch", batch)
+    return seen
+
+
+def _png_header_only(width, height):
+    """Tiny PNG whose header claims a huge canvas (decompression bomb)"""
+
+    def chunk(kind, data):
+        crc = zlib.crc32(kind + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    idat = zlib.compress(b"\0" * (width + 1) * 4)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", idat)
+        + chunk(b"IEND", b"")
+    )
+
+
+@pytest.mark.parametrize(
+    "name, expected",
+    [
+        ("../../x.jpg", "x.jpg"),
+        ("/etc/passwd.png", "etc_passwd.png"),
+        ("a\x00b.jpg", "ab.jpg"),
+        ("..\\..\\win.png", "win.png"),
+        ("CON.png", "CON.png"),
+    ],
+)
+def test_upload_name_never_keeps_path_parts(client, echo_names, name, expected):
+    response = _post(client, {"image": _image(name=name)})
+    assert response.status_code == 200, response.get_json()
+    assert echo_names == [expected]
+
+
+@pytest.mark.parametrize("name", ["öğrenci ışık.png", "日本語.png", "..png", ".jpg"])
+def test_upload_unicode_or_degenerate_name_gets_safe_ascii_name(
+    client, echo_names, name
+):
+    response = _post(client, {"image": _image(name=name)})
+    assert response.status_code == 200
+    (safe,) = echo_names
+    assert (
+        safe.isascii() and "/" not in safe and safe.rsplit(".", 1)[1] in ("png", "jpg")
+    )
+
+
+def test_upload_null_byte_in_extension_is_rejected(client):
+    response = _post(client, {"image": _image(name="a.jpg\x00.php")})
+    _assert_error(response, 400, "invalid_file_type")
+
+
+def test_upload_duplicate_names_are_suffixed(client, echo_names):
+    images = [_image(name="a.png") for _ in range(3)]
+    body = _post(client, {"image": images}).get_json()
+    assert echo_names == ["a.png", "a_1.png", "a_2.png"]
+    assert [r["file_name"] for r in body["results"]] == echo_names
+
+
+@pytest.mark.parametrize(
+    "data, name",
+    [
+        (b"GIF89a" + b"\0" * 50, "x.png"),
+        (b"<html><script>alert(1)</script></html>", "x.jpg"),
+        (b"\xff\xd8\xff" + b"garbage" * 20, "x.jpg"),
+        (b"PK\x03\x04" + b"\0" * 50, "x.jpeg"),
+    ],
+)
+def test_upload_content_must_be_a_decodable_png_or_jpeg(client, data, name):
+    _assert_error(_post(client, {"image": _image(data, name)}), 400, "invalid_image")
+
+
+def test_upload_png_with_jpg_extension_is_accepted_by_content(client, echo_names):
+    # the extension is only an allow-list gate; the real check is signature + decode
+    assert _post(client, {"image": _image(name="x.jpg")}).status_code == 200
+
+
+def test_upload_corrupt_marker_is_400(client):
+    response = _post(client, {"image": _image(), "marker": _image(b"", "m.jpg")})
+    _assert_error(response, 400, "empty_file")
+
+
+def test_upload_exactly_max_images_is_accepted(make_client, echo_names):
+    client = make_client({"OMR_MAX_IMAGES": "3"})
+    ok = [_image(name=f"{i}.png") for i in range(3)]
+    assert _post(client, {"image": ok}).status_code == 200
+    too_many = [_image(name=f"{i}.png") for i in range(4)]
+    _assert_error(_post(client, {"image": too_many}), 413, "too_many_images")
+
+
+def test_max_images_env_falls_back_to_100_on_garbage(monkeypatch):
+    from api.utils import env_int
+
+    for bad in ("garbage", "0", "-5", ""):
+        monkeypatch.setenv("OMR_MAX_IMAGES", bad)
+        assert env_int("OMR_MAX_IMAGES", 100) == 100
+
+
+def test_oversized_body_is_413_for_validate_template_too(make_client):
+    client = make_client(config={"MAX_CONTENT_LENGTH": 100})
+    response = client.post(
+        "/api/omr/validate-template",
+        data={"template": (io.BytesIO(b"{" + b" " * 500 + b"}"), "t.json")},
+    )
+    _assert_error(response, 413, "payload_too_large")
+
+
+def test_default_body_limit_is_50mb(client):
+    from api.app import create_app
+
+    assert create_app().config["MAX_CONTENT_LENGTH"] == 50 * 1024 * 1024
+
+
+def test_missing_template_without_default_is_400(client, monkeypatch, tmp_path):
+    monkeypatch.setattr("api.routes.DEFAULTS_DIR", str(tmp_path))
+    response = _post(client, {"image": _image()})
+    _assert_error(response, 400, "missing_template")
+
+
+def test_temp_uploads_folder_stays_clean(client, echo_names):
+    folder = Path(client.application.config["UPLOAD_FOLDER"])
+    before = sorted(p.name for p in folder.iterdir())
+    _post(client, {"image": _image()})  # success
+    _post(client, {"image": _image(b"junk", "x.jpg")})  # 400
+    _post(client, {"image": _image(), "template": "{bad"})  # 400
+    assert sorted(p.name for p in folder.iterdir()) == before
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="QA finding: cv2.imdecode pixel cap raises cv2.error -> 500 instead of 400",
+)
+def test_pixel_bomb_is_400_not_500(client):
+    response = _post(client, {"image": _image(_png_header_only(60000, 60000))})
+    _assert_error(response, 400, "invalid_image")
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="QA finding: no pixel-count limit; a ~150KB PNG decodes to 144MB per copy",
+)
+def test_large_canvas_png_is_rejected(client, echo_names):
+    ok, buf = cv2.imencode(".png", np.zeros((12000, 12000), np.uint8))  # 144MP
+    assert ok and len(buf) < 1024 * 1024
+    response = _post(client, {"image": _image(buf.tobytes())})
+    _assert_error(response, 400, "invalid_image")
+
+
+# --- QA security pass: directory mode --------------------------------------
+
+
+def test_directory_empty_and_nonstring_values(make_client, tmp_path):
+    client = make_client({"OMR_ALLOWED_DIR": str(tmp_path)})
+    for bad in ("", "   ", None, 5, ["a"], {"a": 1}):
+        _assert_error(_dir_post(client, bad), 400, "invalid_parameter")
+
+
+def test_directory_missing_key_is_400(make_client, tmp_path):
+    client = make_client({"OMR_ALLOWED_DIR": str(tmp_path)})
+    response = client.post("/api/omr/process", json={"folder": "x"})
+    _assert_error(response, 400, "missing_directory")
+    _assert_error(client.post("/api/omr/process", json=["x"]), 400, "invalid_json")
+
+
+def test_directory_prefix_sibling_is_not_inside_root(make_client, tmp_path):
+    (tmp_path / "allowed").mkdir()
+    (tmp_path / "allowed2").mkdir()
+    client = make_client({"OMR_ALLOWED_DIR": str(tmp_path / "allowed")})
+    for bad in ("../allowed2", str(tmp_path / "allowed2")):
+        _assert_error(_dir_post(client, bad), 403, "directory_not_allowed")
+
+
+def test_directory_root_itself_and_inner_symlink(make_client, tmp_path):
+    root = tmp_path / "root"
+    (root / "real").mkdir(parents=True)
+    (root / "alias").symlink_to(root / "real")  # stays inside: allowed
+    client = make_client({"OMR_ALLOWED_DIR": str(root)})
+    for ok in (".", "alias", "real/../real"):
+        # resolved fine: fails later only because there is no template/images
+        _assert_error(_dir_post(client, ok), 400, "invalid_directory")
+
+
+def test_directory_dotdot_with_null_byte_is_not_a_500(make_client, tmp_path):
+    client = make_client({"OMR_ALLOWED_DIR": str(tmp_path)})
+    response = _dir_post(client, "a\x00b")
+    assert response.status_code in (400, 403, 404)
+    assert response.get_json()["status"] == "error"
+
+
+def test_directory_error_does_not_leak_absolute_paths(make_client, tmp_path):
+    client = make_client({"OMR_ALLOWED_DIR": str(tmp_path)})
+    for bad in ("../x", "missing", str(tmp_path / ".." / "etc")):
+        assert str(tmp_path) not in json.dumps(_dir_post(client, bad).get_json())
+
+
+def test_directory_relative_root_env_is_resolved(make_client, tmp_path, monkeypatch):
+    (tmp_path / "root" / "in").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    client = make_client({"OMR_ALLOWED_DIR": "root"})
+    _assert_error(_dir_post(client, "in"), 400, "invalid_directory")
+    _assert_error(_dir_post(client, "../root2"), 403, "directory_not_allowed")
+
+
+# --- QA security pass: CORS -------------------------------------------------
+
+
+def test_cors_no_env_blocks_preflight_and_credentials(client):
+    response = client.options(
+        "/api/omr/process",
+        headers={
+            "Origin": "https://evil.example",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert "Access-Control-Allow-Origin" not in response.headers
+    assert "Access-Control-Allow-Credentials" not in response.headers
+
+
+def test_cors_listed_origin_preflight_ok_and_unlisted_rejected(make_client):
+    client = make_client({"OMR_CORS_ORIGINS": "https://omr.example"})
+    headers = {"Access-Control-Request-Method": "POST"}
+    ok = client.options(
+        "/api/omr/process", headers={**headers, "Origin": "https://omr.example"}
+    )
+    assert ok.headers["Access-Control-Allow-Origin"] == "https://omr.example"
+    bad = client.options(
+        "/api/omr/process", headers={**headers, "Origin": "https://omr.example.evil"}
+    )
+    assert "Access-Control-Allow-Origin" not in bad.headers
+
+
+def test_cors_null_origin_needs_explicit_opt_in(make_client):
+    # file:// pages send "Origin: null"; it must never be implied
+    client = make_client({"OMR_CORS_ORIGINS": "https://omr.example"})
+    response = client.get("/api/health", headers={"Origin": "null"})
+    assert "Access-Control-Allow-Origin" not in response.headers
+    client = make_client({"OMR_CORS_ORIGINS": "null"})
+    response = client.get("/api/health", headers={"Origin": "null"})
+    assert response.headers["Access-Control-Allow-Origin"] == "null"
+
+
+def test_cors_wildcard_is_honoured_only_when_configured(make_client):
+    client = make_client({"OMR_CORS_ORIGINS": "*"})
+    response = client.get("/api/health", headers={"Origin": "https://any.example"})
+    assert response.headers["Access-Control-Allow-Origin"] in (
+        "*",
+        "https://any.example",
+    )
+    assert "Access-Control-Allow-Credentials" not in response.headers
+
+
+def test_cors_headers_do_not_cover_non_api_routes(make_client):
+    client = make_client({"OMR_CORS_ORIGINS": "https://omr.example"})
+    response = client.get("/ui", headers={"Origin": "https://omr.example"})
+    assert "Access-Control-Allow-Origin" not in response.headers
+
+
+# --- QA security pass: error bodies ----------------------------------------
+
+
+def test_every_error_status_has_uniform_body(make_client):
+    client = make_client(config={"MAX_CONTENT_LENGTH": 100})
+    cases = [
+        (client.post("/api/omr/process", data="x", content_type="text/plain"), 400),
+        (client.get("/nope"), 404),
+        (client.get("/api/omr/process"), 405),
+        (
+            client.post(
+                "/api/omr/validate-template",
+                data={"template": (io.BytesIO(b" " * 500), "t.json")},
+            ),
+            413,
+        ),
+    ]
+    for response, status in cases:
+        assert response.status_code == status
+        assert response.mimetype == "application/json"
+        body = response.get_json()
+        assert set(body) >= {"status", "error_code", "message"}
+        assert body["status"] == "error"
+
+
+def test_value_error_from_pipeline_is_generic_400(client, monkeypatch):
+    def boom(**kwargs):
+        raise ValueError("internal detail /srv/secret")
+
+    monkeypatch.setattr("api.routes.process_omr_image", boom)
+    body = _assert_error(_post(client, {"image": _image()}), 400, "invalid_request")
+    assert "secret" not in json.dumps(body)
+
+
+def test_unexpected_error_leaks_nothing_but_is_logged(client, monkeypatch, caplog):
+    def boom(**kwargs):
+        raise RuntimeError("secret /srv/internal/path")
+
+    monkeypatch.setattr("api.routes.process_omr_image", boom)
+    with caplog.at_level(logging.ERROR):
+        response = _post(client, {"image": _image()})
+    text = response.get_data(as_text=True)
+    for leak in ("secret", "/srv", "Traceback", "RuntimeError", 'File "'):
+        assert leak not in text
+    assert any("secret" in r.getMessage() for r in caplog.records)
+
+
+def test_unexpected_error_in_validate_template_is_generic_500(client, monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("secret /srv/internal/path")
+
+    monkeypatch.setattr("api.routes.validate_template_json", boom)
+    response = client.post("/api/omr/validate-template", json={"a": 1})
+    body = _assert_error(response, 500, "internal_error")
+    assert "secret" not in json.dumps(body)
+
+
+def test_debugger_is_off_by_default(client):
+    assert client.application.debug is False
+    source = Path("api/app.py").read_text()
+    assert 'debug=os.environ.get("OMR_DEBUG") == "1"' in source
+    assert "debug=True" not in source
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="QA finding: adapter str(e) (OpenCV build paths) is echoed in a 200 body",
+)
+def test_processing_failure_message_does_not_expose_internals(client, monkeypatch):
+    def fail(**kwargs):
+        return {
+            "status": "error",
+            "file_name": "a.png",
+            "message": "OpenCV(4.12.0) /Users/ci/opencv/loadsave.cpp:79: error",
+        }
+
+    monkeypatch.setattr("api.routes.process_omr_image", fail)
+    body = _post(client, {"image": _image()}).get_json()
+    assert "/Users/" not in json.dumps(body)
 
 
 def main():
