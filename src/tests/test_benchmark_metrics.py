@@ -328,6 +328,20 @@ def test_private_root_and_second_private_folder_are_refused(tmp_path, monkeypatc
     assert calls == []
 
 
+def test_private_dirs_sees_the_root_when_input_is_the_private_folder(tmp_path):
+    """-i <dataset>/private: rglob skips the root, so the guards used to go silent."""
+    from src.tests.benchmark.measure_accuracy import single_private_dir
+
+    private = tmp_path / "tyt" / "private"
+    (private / "out").mkdir(parents=True)
+    assert private_dirs(private) == [private]
+    assert single_private_dir(private) == private
+    assert private_dirs(tmp_path) == [private]  # dataset above: unchanged
+    assert private_dirs(tmp_path / "tyt") == [private]
+    (tmp_path / "scan").mkdir()
+    assert private_dirs(tmp_path / "scan") == []  # only the bare name counts
+
+
 def test_every_private_folder_is_git_ignored():
     root = Path(__file__).resolve().parents[2]
     probe = "samples/edge_cases/not_yet_created/private/out/Results/x.csv"

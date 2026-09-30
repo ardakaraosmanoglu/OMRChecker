@@ -3,8 +3,9 @@
 Template, config and marker for the 160-question TYT sheet photographed with a phone.
 
 The labelled photos themselves live in `private/` and are **not committed**: they are
-real student sheets with handwritten names and phone numbers. `private/.gitignore`
-ignores everything in that folder except itself.
+real student sheets with handwritten names and phone numbers.
+`samples/edge_cases/.gitignore` ignores every `private/` folder of the benchmark, and
+`private/.gitignore` ignores everything in this one except itself.
 
 What is in `private/` (local only):
 
@@ -17,8 +18,12 @@ What is in `private/` (local only):
 
 Run the benchmark (this folder plus `../scan`). The pipeline writes `CheckedOMRs/` and
 `Results/*.csv` (with phone numbers) for every page, so when `private/` exists the
-output folder must be inside it; the tool refuses any other `-o`. Delete it after the
-run: the pipeline would read its images as sheets next time.
+output folder must be strictly below it (`private/out`, not `private` itself); the
+tool refuses any other `-o`. With two `private/` folders in the dataset, run one
+dataset folder at a time. The pipeline also scans the output folder and
+`private/review/` as sheets, even on a clean run: metrics are not affected, the run
+only takes longer, so delete `private/out` after the run (a permanent fix needs
+the pipeline to skip the output folder).
 
     python3 -m src.tests.benchmark.measure_accuracy -i samples/edge_cases \
         -o samples/edge_cases/tyt_mobile/private/out

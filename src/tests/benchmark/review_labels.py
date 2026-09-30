@@ -252,16 +252,16 @@ def review(dataset_dir, out_dir=None, pages=None, pipeline_output=None):
     keys = select_pages(ground_truth, pages)
     out = Path(out_dir) if out_dir else _default_out(dataset_dir, keys)
     _check_out_is_private(out, dataset_dir, keys)
-    out.mkdir(parents=True, exist_ok=True)
 
     # The pipeline processes the whole dataset whatever --pages says, and writes
     # CheckedOMRs/ + Results/*.csv (phone numbers): keep that inside a private
     # folder and delete it right after reading the predictions.
+    # single_private_dir may refuse, so it runs before out.mkdir (no empty folder)
+    private = single_private_dir(dataset_dir) if pipeline_output is None else None
+    out.mkdir(parents=True, exist_ok=True)
     temp_output = None
     if pipeline_output is None:
-        temp_output = tempfile.mkdtemp(
-            prefix="omr_review_pipeline_", dir=single_private_dir(dataset_dir)
-        )
+        temp_output = tempfile.mkdtemp(prefix="omr_review_pipeline_", dir=private)
         pipeline_output = temp_output
     try:
         if temp_output:

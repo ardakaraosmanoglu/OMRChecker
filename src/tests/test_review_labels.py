@@ -219,6 +219,17 @@ def test_review_keeps_pipeline_output_private_and_cleans_up(
     assert [p.name for p in private.iterdir() if "omr_review_pipeline_" in p.name] == []
 
 
+def test_two_private_folders_refuse_without_leaving_an_empty_out(tmp_path):
+    from src.tests.benchmark import review_labels as module
+
+    private = _private_dataset(tmp_path)
+    (tmp_path / "ayt" / "private").mkdir(parents=True)
+    out = private / "review"
+    with pytest.raises(SystemExit, match="2 'private' folders"):
+        module.review(tmp_path, out_dir=out, pages=["m001"])
+    assert not out.exists()
+
+
 def test_private_root_is_not_a_valid_output_and_two_folders_need_separate_runs(
     tmp_path,
 ):
