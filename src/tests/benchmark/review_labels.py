@@ -39,12 +39,12 @@ from src.tests.benchmark.measure_accuracy import (
     DEFAULT_DATASET_DIR,
     GROUND_TRUTH_FILENAME,
     PRIVATE_DIR,
-    inside,
     is_verified,
     load_ground_truth,
     load_predictions,
-    private_dirs,
     run_pipeline,
+    single_private_dir,
+    strictly_inside,
 )
 
 GREEN, RED = (0, 170, 0), (0, 0, 230)
@@ -188,10 +188,14 @@ def _private_dir_of(dataset_dir, key):
 
 
 def _default_out(dataset_dir, keys):
-    for key in keys:
-        folder = _private_dir_of(dataset_dir, key)
-        if folder:
-            return folder / "review"
+    folders = {_private_dir_of(dataset_dir, key) for key in keys} - {None}
+    if len(folders) > 1:
+        raise SystemExit(
+            f"--pages span {len(folders)} '{PRIVATE_DIR}' folders: review one "
+            "folder's pages per run, or pass --out for a single one."
+        )
+    if folders:
+        return folders.pop() / "review"
     return Path(tempfile.mkdtemp("_review"))
 
 
@@ -199,10 +203,10 @@ def _check_out_is_private(out, dataset_dir, keys):
     """Every private page's image must land inside its own private folder."""
     for key in keys:
         folder = _private_dir_of(dataset_dir, key)
-        if folder and not inside(out, folder):
+        if folder and not strictly_inside(out, folder):
             raise SystemExit(
                 f"Refusing to write review images of '{key}' to {out}: "
-                f"the output folder must be inside {folder}."
+                f"the output folder must be below {folder}."
             )
 
 
@@ -255,9 +259,8 @@ def review(dataset_dir, out_dir=None, pages=None, pipeline_output=None):
     # folder and delete it right after reading the predictions.
     temp_output = None
     if pipeline_output is None:
-        private = private_dirs(dataset_dir)
         temp_output = tempfile.mkdtemp(
-            prefix="omr_review_pipeline_", dir=private[0] if private else None
+            prefix="omr_review_pipeline_", dir=single_private_dir(dataset_dir)
         )
         pipeline_output = temp_output
     try:

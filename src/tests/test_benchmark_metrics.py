@@ -2,6 +2,7 @@ import csv
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -246,3 +247,96 @@ def test_dataset_run(tmp_path):
     if min_accuracy:  # same definition as the CLI gate: human-verified labels only
         assert metrics["verified_only"] is not None, "no human-verified labels"
         assert metrics["verified_only"]["accuracy"] >= min_accuracy
+
+
+def test_require_verified_passes_with_human_label(tmp_path, capsys):
+    """exit 3 only when nothing is human-verified; also without --min-accuracy."""
+    dataset_dir = tmp_path / "dataset"
+    dataset_dir.mkdir()
+    entry = {"input_type": "mobile", "labels": {"q1": "A"}, "verified": False}
+    path = dataset_dir / GROUND_TRUTH_FILENAME
+    path.write_text(json.dumps({"dev/1.jpg": entry}))
+    output_dir = tmp_path / "out"
+    _write_outputs(output_dir, dataset_dir, {"dev/1.jpg": ("A", "A")})
+
+    base = ["-i", str(dataset_dir), "-o", str(output_dir), "--skip-run"]
+    assert main(base + ["--require-verified"]) == 3
+    assert main(base + ["--min-accuracy", "0.5"]) == 0  # flag is opt-in
+
+    entry.update(labeled_by="human", verified=True)
+    path.write_text(json.dumps({"dev/1.jpg": entry}))
+    assert main(base + ["--require-verified", "--min-accuracy", "0.98"]) == 0
+    capsys.readouterr()
+
+
+def test_private_output_rules(tmp_path, monkeypatch):
+    """Output inside private/ is accepted, --skip-run and public sets are free."""
+    from src.tests.benchmark import measure_accuracy as module
+
+    calls = []
+    monkeypatch.setattr(module, "run_pipeline", lambda d, o: calls.append(o))
+    dataset_dir = tmp_path / "dataset"
+    private = dataset_dir / "tyt" / "private"
+    private.mkdir(parents=True)
+    (dataset_dir / GROUND_TRUTH_FILENAME).write_text(
+        json.dumps({"a.jpg": {"input_type": "scan", "labels": {"q1": "A"}}})
+    )
+
+    with pytest.raises(SystemExit, match="private"):  # sibling dir named like it
+        measure(dataset_dir, tmp_path / "private")
+    with pytest.raises(SystemExit, match="private"):  # prefix trick, not a child
+        measure(dataset_dir, private.parent / "private_out")
+    with pytest.raises(SystemExit, match="private"):  # .. escape
+        measure(dataset_dir, private / ".." / "out")
+    assert calls == []
+
+    out = private / "out"
+    measure(dataset_dir, out)
+    assert calls == [out]
+    measure(dataset_dir, tmp_path / "shared", skip_run=True)  # reads only
+
+    # no private pages: any output folder, including the default temp one
+    public = tmp_path / "public"
+    public.mkdir()
+    (public / GROUND_TRUTH_FILENAME).write_text(
+        json.dumps({"a.jpg": {"input_type": "scan", "labels": {"q1": "A"}}})
+    )
+    measure(public, tmp_path / "anywhere")
+    assert len(calls) == 2
+
+
+def test_private_root_and_second_private_folder_are_refused(tmp_path, monkeypatch):
+    from src.tests.benchmark import measure_accuracy as module
+
+    calls = []
+    monkeypatch.setattr(module, "run_pipeline", lambda d, o: calls.append(o))
+    dataset_dir = tmp_path / "dataset"
+    private = dataset_dir / "tyt" / "private"
+    private.mkdir(parents=True)
+    (dataset_dir / GROUND_TRUTH_FILENAME).write_text(
+        json.dumps({"a.jpg": {"input_type": "scan", "labels": {"q1": "A"}}})
+    )
+
+    with pytest.raises(SystemExit, match="below"):  # the folder itself
+        measure(dataset_dir, private)
+    assert calls == []
+
+    (dataset_dir / "ayt" / "private").mkdir(parents=True)
+    with pytest.raises(SystemExit, match="2 'private' folders"):
+        measure(dataset_dir, private / "out")
+    measure(dataset_dir, tmp_path / "shared", skip_run=True)  # reads only
+    assert calls == []
+
+
+def test_every_private_folder_is_git_ignored():
+    root = Path(__file__).resolve().parents[2]
+    probe = "samples/edge_cases/not_yet_created/private/out/Results/x.csv"
+    try:
+        result = subprocess.run(
+            ["git", "check-ignore", "-q", probe], cwd=root, capture_output=True
+        )
+    except FileNotFoundError:
+        pytest.skip("git not installed")
+    if result.returncode == 128:
+        pytest.skip("not a git checkout")
+    assert result.returncode == 0, "samples/edge_cases/.gitignore must ignore private/"

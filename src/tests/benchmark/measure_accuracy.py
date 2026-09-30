@@ -33,11 +33,13 @@ the gate is "n/a" and does not fail.
 
 Usage:
     python3 -m src.tests.benchmark.measure_accuracy \
-        -i samples/edge_cases --min-accuracy 0.98
+        -i samples/edge_cases --min-accuracy 0.98 \
+        -o samples/edge_cases/tyt_mobile/private/out
     python3 -m src.tests.benchmark.measure_accuracy -i <dir> --skip-run \
-        --output-dir <existing pipeline output dir>
+        --outputDir <existing pipeline output dir>
 
-Exit codes: 0 ok, 1 verified accuracy below --min-accuracy, 2 nothing evaluated.
+Exit codes: 0 ok, 1 verified accuracy below --min-accuracy, 2 nothing evaluated,
+3 --require-verified without a single human-verified label.
 """
 
 import argparse
@@ -73,6 +75,27 @@ def private_dirs(dataset_dir):
 def inside(path, folder):
     # resolve(): /tmp is /private/tmp on macOS, so never look for the word itself
     return Path(path).resolve().is_relative_to(Path(folder).resolve())
+
+
+def strictly_inside(path, folder):
+    """Below the folder, not the folder itself (output would sit next to photos)."""
+    return inside(path, folder) and Path(path).resolve() != Path(folder).resolve()
+
+
+def single_private_dir(dataset_dir):
+    """
+    The one private folder a whole-dataset pipeline run may write into, None when the
+    dataset has none. The run processes every page, so with two private folders any
+    output folder would mix one set's phone numbers into the other's folder.
+    """
+    private = private_dirs(dataset_dir)
+    if len(private) > 1:
+        raise SystemExit(
+            f"{dataset_dir} holds {len(private)} '{PRIVATE_DIR}' folders "
+            f"({', '.join(str(p) for p in private)}): run one dataset folder at a "
+            "time, the pipeline output of one must not land in the other."
+        )
+    return private[0] if private else None
 
 
 # ---------------------------------------------------------------- loading
@@ -459,17 +482,13 @@ def measure(
     if verified_only:
         ground_truth = {k: v for k, v in ground_truth.items() if is_verified(v)}
 
-    private = private_dirs(dataset_dir)
-    if (
-        not skip_run
-        and private
-        and not (output_dir and any(inside(output_dir, folder) for folder in private))
-    ):
+    private = single_private_dir(dataset_dir) if not skip_run else None
+    if private and not (output_dir and strictly_inside(output_dir, private)):
         # the pipeline writes CheckedOMRs/ and Results/*.csv (phone numbers) for
         # every page of the dataset, so that output is as private as the photos
         raise SystemExit(
-            f"{dataset_dir} holds '{PRIVATE_DIR}' pages: pass --outputDir inside "
-            f"{private[0]} (git-ignored), e.g. {private[0] / 'out'}. Delete it "
+            f"{dataset_dir} holds '{PRIVATE_DIR}' pages: pass --outputDir below "
+            f"{private} (git-ignored), e.g. {private / 'out'}. Delete it "
             "before the next run, the pipeline would read its images as sheets."
         )
     if output_dir is None:

@@ -1,10 +1,12 @@
 import json
 from datetime import date
+from pathlib import Path
 
 import pytest
 
 from src.tests.benchmark.review_labels import (
     _check_out_is_private,
+    _default_out,
     _overlay_names,
     diff_fields,
     draw_overlay,
@@ -150,3 +152,81 @@ def test_diff_markdown():
     assert "| m001.jpg | diff | no | 1/2 | m001_review.jpg |" in markdown
     assert "| m002.jpg | unread | no | - | - |" in markdown
     assert "| q1 | - | A |" in markdown
+
+
+def _private_dataset(tmp_path):
+    private = tmp_path / "tyt" / "private"
+    private.mkdir(parents=True)
+    entry = {"expected_error": True, "labels": {"q1": ""}, "verified": False}
+    (private / "ground_truth.json").write_text(json.dumps({"m001.jpg": entry}))
+    return private
+
+
+def test_mark_verified_takes_every_id_diff_md_prints(tmp_path):
+    from src.tests.benchmark.measure_accuracy import load_ground_truth
+
+    private = _private_dataset(tmp_path)
+    scan = tmp_path / "scan"
+    scan.mkdir()
+    (scan / "ground_truth.json").write_text(
+        json.dumps({"m001.jpg": {"labels": {"q1": "A"}}})  # same raw key, other folder
+    )
+    printed = set(load_ground_truth(tmp_path))
+    assert printed == {"tyt/private/m001.jpg", "scan/m001.jpg"}
+    # the raw key / name / stem are now ambiguous, the printed id is not
+    with pytest.raises(SystemExit, match="matches 2"):
+        mark_verified(tmp_path, ["m001.jpg"], "Ada")
+    assert mark_verified(tmp_path, ["tyt/private/m001.jpg"], "Ada") == ["m001.jpg"]
+    data = json.loads((private / "ground_truth.json").read_text())
+    assert data["m001.jpg"]["verified_by"] == "Ada"
+    assert (
+        "verified"
+        not in json.loads((scan / "ground_truth.json").read_text())["m001.jpg"]
+    )
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_review_keeps_pipeline_output_private_and_cleans_up(
+    tmp_path, monkeypatch, fail
+):
+    pytest.importorskip("cv2")
+    from src.tests.benchmark import review_labels as module
+
+    private = _private_dataset(tmp_path)
+    seen = []
+
+    def fake_pipeline(dataset_dir, output_dir):
+        output_dir = Path(output_dir)
+        seen.append(output_dir)
+        assert output_dir.parent == private
+        (output_dir / "Results").mkdir()
+        (output_dir / "Results" / "r.csv").write_text("phone\n0555\n")
+        if fail:
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(module, "run_pipeline", fake_pipeline)
+    monkeypatch.setattr(
+        module, "load_predictions", lambda *a, **k: ({}, None, {"tyt/private/m001.jpg"})
+    )
+    if fail:
+        with pytest.raises(RuntimeError):
+            module.review(tmp_path, pages=["m001"])
+    else:
+        report, out = module.review(tmp_path, pages=["m001"])
+        assert out == private / "review"
+        assert report["tyt/private/m001.jpg"]["status"] == "rejected"
+    assert len(seen) == 1
+    assert [p.name for p in private.iterdir() if "omr_review_pipeline_" in p.name] == []
+
+
+def test_private_root_is_not_a_valid_output_and_two_folders_need_separate_runs(
+    tmp_path,
+):
+    private = tmp_path / "tyt" / "private"
+    with pytest.raises(SystemExit, match="below"):  # next to the photos
+        _check_out_is_private(private, tmp_path, ["tyt/private/m001.jpg"])
+    _check_out_is_private(private / "review", tmp_path, ["tyt/private/m001.jpg"])
+
+    assert _default_out(tmp_path, ["tyt/private/a.jpg"]) == private / "review"
+    with pytest.raises(SystemExit, match="2 'private' folders"):
+        _default_out(tmp_path, ["tyt/private/a.jpg", "ayt/private/b.jpg"])
