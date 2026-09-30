@@ -1,6 +1,7 @@
 import csv
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -9,9 +10,11 @@ from src.tests.benchmark.measure_accuracy import (
     DEFAULT_DATASET_DIR,
     GROUND_TRUTH_FILENAME,
     compute_metrics,
+    load_ground_truth,
     load_predictions,
     main,
     measure,
+    private_dirs,
     render_markdown,
 )
 
@@ -192,7 +195,37 @@ def test_verified_gate(tmp_path, capsys):
     assert "verified accuracy" in capsys.readouterr().err
 
 
-def test_dataset_run():
+def test_require_verified_and_key_guard(tmp_path, capsys):
+    """--require-verified turns the silent green of --min-accuracy into exit 3."""
+    dataset_dir = tmp_path / "dataset"
+    dataset_dir.mkdir()
+    entry = {"input_type": "mobile", "labels": {"q1": "A"}, "verified": False}
+    path = dataset_dir / GROUND_TRUTH_FILENAME
+    path.write_text(json.dumps({"dev/1.jpg": entry}))
+    output_dir = tmp_path / "out"
+    _write_outputs(output_dir, dataset_dir, {"dev/1.jpg": ("A", "A")})
+
+    base = ["-i", str(dataset_dir), "-o", str(output_dir), "--skip-run"]
+    assert main(base + ["--min-accuracy", "0.98", "--require-verified"]) == 3
+    assert "--require-verified" in capsys.readouterr().err
+
+    # a ground-truth key must not leave the dataset folder
+    path.write_text(json.dumps({"../../etc/passwd": entry}))
+    with pytest.raises(ValueError, match="outside"):
+        load_ground_truth(dataset_dir)
+
+
+def test_private_dataset_needs_private_output(tmp_path):
+    """The pipeline output of a dataset with 'private' pages must stay in there."""
+    private = tmp_path / "dataset" / "tyt" / "private"
+    private.mkdir(parents=True)
+    (tmp_path / "dataset" / GROUND_TRUTH_FILENAME).write_text("{}")
+    for output in (None, tmp_path / "shared"):
+        with pytest.raises(SystemExit, match="private"):
+            measure(tmp_path / "dataset", output)
+
+
+def test_dataset_run(tmp_path):
     """Runs the real pipeline on the labelled set; opt in with OMR_BENCH_RUN=1."""
     if not os.environ.get("OMR_BENCH_RUN"):
         pytest.skip("set OMR_BENCH_RUN=1 to run the labelled benchmark")
@@ -201,6 +234,15 @@ def test_dataset_run():
     pytest.importorskip("dotmap")
     # Raise OMR_BENCH_MIN_ACCURACY (e.g. 0.98) to make this a hard gate
     min_accuracy = float(os.environ.get("OMR_BENCH_MIN_ACCURACY", "0"))
-    metrics = measure(DEFAULT_DATASET_DIR)
+    # a dataset with private pages needs an output folder inside its private folder
+    private = private_dirs(DEFAULT_DATASET_DIR)
+    output_dir = tmp_path / "out" if not private else private[0] / "pytest_out"
+    try:
+        metrics = measure(DEFAULT_DATASET_DIR, output_dir)
+    finally:  # the pipeline would read leftover images as sheets on the next run
+        if private:
+            shutil.rmtree(output_dir, ignore_errors=True)
     assert metrics["overall"]["fields"] > 0
-    assert metrics["overall"]["accuracy"] >= min_accuracy
+    if min_accuracy:  # same definition as the CLI gate: human-verified labels only
+        assert metrics["verified_only"] is not None, "no human-verified labels"
+        assert metrics["verified_only"]["accuracy"] >= min_accuracy

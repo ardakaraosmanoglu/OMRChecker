@@ -57,11 +57,22 @@ DEFAULT_DATASET_DIR = "samples/edge_cases"
 META_COLUMNS = ("file_id", "input_path", "output_path", "score")
 CONFIDENCE_COLUMN_RE = re.compile("conf", re.IGNORECASE)
 UNKNOWN = "unknown"
+PRIVATE_DIR = "private"
 NO_VERIFIED = "n/a – no human-verified labels"
 
 
 def is_verified(entry):
     return entry.get("verified") is True and entry.get("labeled_by") == "human"
+
+
+def private_dirs(dataset_dir):
+    """Every 'private' folder inside the dataset (real student data, git-ignored)."""
+    return sorted(d for d in Path(dataset_dir).rglob(PRIVATE_DIR) if d.is_dir())
+
+
+def inside(path, folder):
+    # resolve(): /tmp is /private/tmp on macOS, so never look for the word itself
+    return Path(path).resolve().is_relative_to(Path(folder).resolve())
 
 
 # ---------------------------------------------------------------- loading
@@ -87,15 +98,19 @@ def load_ground_truth(dataset_dir, path=None):
     folder.
     """
     if path:
-        return _read_ground_truth(path)
-    files = sorted(Path(dataset_dir).rglob(GROUND_TRUTH_FILENAME))
-    if not files:
-        raise SystemExit(f"No {GROUND_TRUTH_FILENAME} found under {dataset_dir}")
-    merged = {}
-    for file in files:
-        prefix = file.parent.relative_to(dataset_dir)
-        for image, entry in _read_ground_truth(file).items():
-            merged[(prefix / image).as_posix()] = entry
+        merged = _read_ground_truth(path)
+    else:
+        files = sorted(Path(dataset_dir).rglob(GROUND_TRUTH_FILENAME))
+        if not files:
+            raise SystemExit(f"No {GROUND_TRUTH_FILENAME} found under {dataset_dir}")
+        merged = {}
+        for file in files:
+            prefix = file.parent.relative_to(dataset_dir)
+            for image, entry in _read_ground_truth(file).items():
+                merged[(prefix / image).as_posix()] = entry
+    for key in merged:  # keys are paths: never let one point outside the dataset
+        if not inside(Path(dataset_dir) / key, dataset_dir):
+            raise ValueError(f"ground truth key '{key}' is outside {dataset_dir}")
     return merged
 
 
@@ -444,6 +459,19 @@ def measure(
     if verified_only:
         ground_truth = {k: v for k, v in ground_truth.items() if is_verified(v)}
 
+    private = private_dirs(dataset_dir)
+    if (
+        not skip_run
+        and private
+        and not (output_dir and any(inside(output_dir, folder) for folder in private))
+    ):
+        # the pipeline writes CheckedOMRs/ and Results/*.csv (phone numbers) for
+        # every page of the dataset, so that output is as private as the photos
+        raise SystemExit(
+            f"{dataset_dir} holds '{PRIVATE_DIR}' pages: pass --outputDir inside "
+            f"{private[0]} (git-ignored), e.g. {private[0] / 'out'}. Delete it "
+            "before the next run, the pipeline would read its images as sheets."
+        )
     if output_dir is None:
         output_dir = tempfile.mkdtemp(prefix="omr_benchmark_")
     elif not skip_run and Path(output_dir).exists() and any(Path(output_dir).iterdir()):
@@ -487,6 +515,11 @@ def parse_args(argv=None):
         default=None,
         help="gate on the verified-only accuracy (skipped if nothing is verified)",
     )
+    parser.add_argument(
+        "--require-verified",
+        action="store_true",
+        help="exit 3 when no label is human-verified (use with --min-accuracy in CI)",
+    )
     parser.add_argument("--low-confidence-threshold", type=float, default=0.5)
     parser.add_argument("--report-json", help="default: <outputDir>/accuracy.json")
     parser.add_argument("--report-md", help="default: <outputDir>/accuracy.md")
@@ -518,9 +551,12 @@ def main(argv=None):
     if metrics["overall"]["accuracy"] is None:
         print("Nothing to evaluate: no labelled fields.", file=sys.stderr)
         return 2
+    verified = metrics["verified_only"]
+    if args.require_verified and verified is None:
+        print(f"--require-verified: {NO_VERIFIED}", file=sys.stderr)
+        return 3
     if args.min_accuracy is None:
         return 0
-    verified = metrics["verified_only"]
     if verified is None:
         print(f"--min-accuracy gate skipped: {NO_VERIFIED}", file=sys.stderr)
         return 0

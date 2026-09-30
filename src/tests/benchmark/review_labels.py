@@ -26,8 +26,10 @@ only be written below a "private" folder (git-ignored), never to a shared path.
 
 import argparse
 import json
+import shutil
 import sys
 import tempfile
+from collections import Counter
 from contextlib import ExitStack
 from datetime import date
 from pathlib import Path
@@ -36,13 +38,15 @@ from unittest.mock import patch
 from src.tests.benchmark.measure_accuracy import (
     DEFAULT_DATASET_DIR,
     GROUND_TRUTH_FILENAME,
+    PRIVATE_DIR,
+    inside,
     is_verified,
     load_ground_truth,
     load_predictions,
+    private_dirs,
     run_pipeline,
 )
 
-PRIVATE_DIR = "private"
 GREEN, RED = (0, 170, 0), (0, 0, 230)
 IMAGE_SUFFIX = "_review.jpg"
 
@@ -175,31 +179,45 @@ def _align(template, image_path):
 
 
 # ---------------------------------------------------------------- review run
-def _private_dirs(dataset_dir, keys):
-    """The 'private' folders (inside the dataset) that hold the given pages."""
-    found = []
-    for key in keys:
-        parts = Path(key).parent.parts
-        if PRIVATE_DIR in parts:
-            found.append(Path(dataset_dir, *parts[: parts.index(PRIVATE_DIR) + 1]))
-    return sorted(set(found))
+def _private_dir_of(dataset_dir, key):
+    """The 'private' folder that holds this page, None for a public page."""
+    parts = Path(key).parent.parts
+    if PRIVATE_DIR in parts:
+        return Path(dataset_dir, *parts[: parts.index(PRIVATE_DIR) + 1])
+    return None
 
 
 def _default_out(dataset_dir, keys):
-    private = _private_dirs(dataset_dir, keys)
-    return private[0] / "review" if private else Path(tempfile.mkdtemp("_review"))
+    for key in keys:
+        folder = _private_dir_of(dataset_dir, key)
+        if folder:
+            return folder / "review"
+    return Path(tempfile.mkdtemp("_review"))
 
 
 def _check_out_is_private(out, dataset_dir, keys):
-    private = _private_dirs(dataset_dir, keys)
-    # resolve(): /tmp is /private/tmp on macOS, so never look for the word itself
-    if private and not any(
-        out.resolve().is_relative_to(folder.resolve()) for folder in private
-    ):
-        raise SystemExit(
-            f"Refusing to write review images of '{PRIVATE_DIR}' pages to {out}: "
-            f"the output folder must be inside {private[0]}."
+    """Every private page's image must land inside its own private folder."""
+    for key in keys:
+        folder = _private_dir_of(dataset_dir, key)
+        if folder and not inside(out, folder):
+            raise SystemExit(
+                f"Refusing to write review images of '{key}' to {out}: "
+                f"the output folder must be inside {folder}."
+            )
+
+
+def _overlay_names(keys):
+    """<stem>_review.jpg; the whole path is used when two pages share a stem."""
+    stems = Counter(Path(key).stem for key in keys)
+    return {
+        key: (
+            Path(key).stem
+            if stems[Path(key).stem] == 1
+            else Path(key).with_suffix("").as_posix().replace("/", "__")
         )
+        + IMAGE_SUFFIX
+        for key in keys
+    }
 
 
 def select_pages(ground_truth, pages):
@@ -232,13 +250,27 @@ def review(dataset_dir, out_dir=None, pages=None, pipeline_output=None):
     _check_out_is_private(out, dataset_dir, keys)
     out.mkdir(parents=True, exist_ok=True)
 
+    # The pipeline processes the whole dataset whatever --pages says, and writes
+    # CheckedOMRs/ + Results/*.csv (phone numbers): keep that inside a private
+    # folder and delete it right after reading the predictions.
+    temp_output = None
     if pipeline_output is None:
-        pipeline_output = tempfile.mkdtemp(prefix="omr_review_pipeline_")
-        run_pipeline(dataset_dir, pipeline_output)
-    predictions, _, error_pages = load_predictions(
-        pipeline_output, dataset_dir, ground_truth.keys()
-    )
+        private = private_dirs(dataset_dir)
+        temp_output = tempfile.mkdtemp(
+            prefix="omr_review_pipeline_", dir=private[0] if private else None
+        )
+        pipeline_output = temp_output
+    try:
+        if temp_output:
+            run_pipeline(dataset_dir, temp_output)
+        predictions, _, error_pages = load_predictions(
+            pipeline_output, dataset_dir, ground_truth.keys()
+        )
+    finally:
+        if temp_output:
+            shutil.rmtree(temp_output, ignore_errors=True)
 
+    names = _overlay_names(keys)
     report = {}
     for key in keys:
         entry, row = ground_truth[key], predictions.get(key)
@@ -263,7 +295,7 @@ def review(dataset_dir, out_dir=None, pages=None, pipeline_output=None):
                 if record["status"] in ("ok", "diff"):
                     record["status"] = "unaligned"
             else:
-                name = Path(key).stem + IMAGE_SUFFIX
+                name = names[key]
                 overlay = draw_overlay(aligned, template, entry["labels"], row)
                 cv2.imwrite(str(out / name), overlay, [cv2.IMWRITE_JPEG_QUALITY, 85])
                 record["image"] = name
@@ -306,14 +338,16 @@ def mark_verified(dataset_dir, ids, by, today=None):
     """
     Confirm pages after a human checked them: labeled_by=human, verified=true,
     verified_by, verified_at. Every id must match exactly one labelled page
-    (image path, file name or stem); nothing is written otherwise.
+    (image path, path relative to the dataset as printed in diff.md, file name or
+    stem); nothing is written otherwise.
     """
     by = (by or "").strip()
     if not by:
         raise SystemExit("--mark-verified needs --by <reviewer name>")
+    dataset_dir = Path(dataset_dir)
     files = {
         file: json.loads(file.read_text(encoding="utf-8"))
-        for file in sorted(Path(dataset_dir).rglob(GROUND_TRUTH_FILENAME))
+        for file in sorted(dataset_dir.rglob(GROUND_TRUTH_FILENAME))
     }
     targets = []
     for wanted in ids:
@@ -321,7 +355,13 @@ def mark_verified(dataset_dir, ids, by, today=None):
             (file, key)
             for file, content in files.items()
             for key in content
-            if wanted in (key, Path(key).name, Path(key).stem)
+            if wanted
+            in (
+                key,
+                (file.parent.relative_to(dataset_dir) / key).as_posix(),  # diff.md id
+                Path(key).name,
+                Path(key).stem,
+            )
         ]
         if len(hits) != 1:
             raise SystemExit(f"--mark-verified '{wanted}' matches {len(hits)} pages")

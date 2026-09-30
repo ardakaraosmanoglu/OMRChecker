@@ -5,6 +5,7 @@ import pytest
 
 from src.tests.benchmark.review_labels import (
     _check_out_is_private,
+    _overlay_names,
     diff_fields,
     draw_overlay,
     mark_verified,
@@ -102,6 +103,10 @@ def test_mark_verified(tmp_path):
     assert scan_file.read_text().startswith('{\n  "a/s1.jpg"')
     assert not private_file.read_text().endswith("\n")
 
+    # the id printed by diff.md (path relative to the dataset) works too
+    assert mark_verified(tmp_path, ["phone/private/m007.jpg"], "Ada") == ["m007.jpg"]
+    assert json.loads(private_file.read_text())["m007.jpg"]["verified"] is True
+
 
 def test_private_pages_only_go_to_private_folders(tmp_path):
     keys = ["tyt/private/m001.jpg", "scan/s.jpg"]
@@ -110,6 +115,18 @@ def test_private_pages_only_go_to_private_folders(tmp_path):
         _check_out_is_private(tmp_path / "shared", tmp_path, keys)
     # public pages may go anywhere
     _check_out_is_private(tmp_path / "shared", tmp_path, ["scan/s.jpg"])
+    # a page's images must land in ITS private folder, not in any private folder
+    with pytest.raises(SystemExit):
+        _check_out_is_private(
+            tmp_path / "other" / "private", tmp_path, ["tyt/private/m001.jpg"]
+        )
+
+
+def test_overlay_names_do_not_collide():
+    names = _overlay_names(["a/private/m1.jpg", "b/m2.jpg", "c/m2.jpg"])
+    assert names["a/private/m1.jpg"] == "m1_review.jpg"
+    assert names["b/m2.jpg"] == "b__m2_review.jpg"
+    assert names["c/m2.jpg"] == "c__m2_review.jpg"
 
 
 def test_diff_markdown():
