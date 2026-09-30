@@ -1,0 +1,443 @@
+"""
+Accuracy benchmark for labelled OMR photo/scan sets.
+
+Runs the regular pipeline (src/entry.py) on a dataset folder, reads the Results
+CSVs it writes and compares them with a hand-made ground_truth.json.
+
+ground_truth.json format:
+    {"<image path relative to dataset dir>": {
+        "device": str,
+        "input_type": "mobile" | "scan",
+        "labels": {"<field label as in the Results CSV>": "<expected, '' = blank>"},
+        "labeled_by": "visual-agent" | "human",
+        "verified": bool,
+        "notes": str}}
+
+Usage:
+    python3 -m src.tests.benchmark.measure_accuracy \
+        -i samples/edge_cases/tyt_mobile --min-accuracy 0.98
+    python3 -m src.tests.benchmark.measure_accuracy -i <dir> --skip-run \
+        --output-dir <existing pipeline output dir>
+
+Exit codes: 0 ok, 1 accuracy below --min-accuracy, 2 nothing could be evaluated.
+"""
+
+import argparse
+import csv
+import json
+import os
+import re
+import sys
+import tempfile
+from collections import defaultdict
+from pathlib import Path
+from unittest.mock import patch
+
+GROUND_TRUTH_FILENAME = "ground_truth.json"
+DEFAULT_DATASET_DIR = "samples/edge_cases/tyt_mobile"
+# Score / bookkeeping columns written in front of the template's output columns
+META_COLUMNS = ("file_id", "input_path", "output_path", "score")
+CONFIDENCE_COLUMN_RE = re.compile("conf", re.IGNORECASE)
+UNKNOWN = "unknown"
+
+
+# ---------------------------------------------------------------- loading
+def load_ground_truth(path):
+    if not os.path.isfile(path):
+        raise SystemExit(f"Ground truth file not found: {path}")
+    with open(path, encoding="utf-8") as f:
+        ground_truth = json.load(f)
+    for image, entry in ground_truth.items():
+        if not isinstance(entry.get("labels"), dict):
+            raise ValueError(f"ground truth entry '{image}' has no 'labels' object")
+    return ground_truth
+
+
+def _image_key(input_path, file_id, dataset_dir, known_keys):
+    """Map a Results row back to its ground-truth key (path relative to dataset)."""
+    if input_path:
+        try:
+            relative = os.path.relpath(
+                os.path.abspath(input_path), os.path.abspath(dataset_dir)
+            )
+            return Path(relative).as_posix()
+        except ValueError:  # different drives on Windows
+            pass
+    matches = [key for key in known_keys if Path(key).name == file_id]
+    return matches[0] if len(matches) == 1 else file_id
+
+
+def load_predictions(output_dir, dataset_dir, known_keys=()):
+    """
+    Collect predictions from every Results/*.csv and Manual/MultiMarkedFiles.csv
+    under output_dir. Returns (predictions, multi_marked_pages, error_pages).
+    predictions: {image_key: {column: value}} (str values, '' = blank)
+    """
+    predictions, multi_marked_pages, error_pages = {}, set(), set()
+    for csv_path in sorted(Path(output_dir).rglob("*.csv")):
+        parent, name = csv_path.parent.name, csv_path.name
+        if parent == "Results":
+            kind = "results"
+        elif name == "MultiMarkedFiles.csv":
+            kind = "multi"
+        elif name == "ErrorFiles.csv":
+            kind = "error"
+        else:
+            continue
+        with open(csv_path, newline="", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                key = _image_key(
+                    row.get("input_path"), row.get("file_id"), dataset_dir, known_keys
+                )
+                if kind == "error":
+                    error_pages.add(key)
+                    continue
+                if kind == "multi":
+                    multi_marked_pages.add(key)
+                predictions[key] = {
+                    k: v for k, v in row.items() if k not in META_COLUMNS
+                }
+    return predictions, multi_marked_pages, error_pages
+
+
+# ---------------------------------------------------------------- metrics
+def _safe_div(numerator, denominator):
+    return round(numerator / denominator, 4) if denominator else None
+
+
+class Counter:
+    """Field-level confusion counts; 'marked' = non-blank expected/predicted."""
+
+    def __init__(self):
+        self.total = self.correct = 0
+        self.marked_tp = self.marked_fp = self.marked_fn = 0
+        self.blank_tp = self.blank_fp = self.blank_fn = 0
+        self.overmarked = 0
+
+    def add(self, expected, predicted):
+        self.total += 1
+        ok = predicted == expected
+        self.correct += ok
+        if predicted is not None and len(predicted) > max(1, len(expected)):
+            self.overmarked += 1
+        # strict: a wrong value counts as both a false positive and a miss
+        if expected != "":
+            self.marked_tp += ok
+            self.marked_fn += not ok
+        else:
+            self.blank_tp += ok
+            self.blank_fn += not ok
+        if predicted:
+            self.marked_fp += not ok
+        elif predicted == "":
+            self.blank_fp += not ok
+
+    def summary(self):
+        return {
+            "fields": self.total,
+            "correct": self.correct,
+            "accuracy": _safe_div(self.correct, self.total),
+            "marked": {
+                "precision": _safe_div(self.marked_tp, self.marked_tp + self.marked_fp),
+                "recall": _safe_div(self.marked_tp, self.marked_tp + self.marked_fn),
+                "tp": self.marked_tp,
+                "fp": self.marked_fp,
+                "fn": self.marked_fn,
+            },
+            "blank": {
+                "precision": _safe_div(self.blank_tp, self.blank_tp + self.blank_fp),
+                "recall": _safe_div(self.blank_tp, self.blank_tp + self.blank_fn),
+                "tp": self.blank_tp,
+                "fp": self.blank_fp,
+                "fn": self.blank_fn,
+            },
+            "overmarked_fields": self.overmarked,
+        }
+
+
+class Group:
+    """Counter plus page-level exact match for one slice of the dataset."""
+
+    def __init__(self):
+        self.fields = Counter()
+        self.pages = self.exact_pages = 0
+
+    def add_page(self, expected_labels, predicted_row):
+        self.pages += 1
+        page_ok = True
+        for label, expected in expected_labels.items():
+            predicted = None if predicted_row is None else predicted_row.get(label)
+            self.fields.add(expected, predicted)
+            page_ok = page_ok and predicted == expected
+        self.exact_pages += page_ok
+
+    def summary(self):
+        result = self.fields.summary()
+        result.update(
+            pages=self.pages,
+            exact_match_pages=self.exact_pages,
+            page_exact_match=_safe_div(self.exact_pages, self.pages),
+        )
+        return result
+
+
+def _low_confidence(rows, threshold):
+    """Share of numeric confidence cells below threshold; None if no such column."""
+    cells = [
+        float(value)
+        for row in rows
+        for column, value in row.items()
+        if CONFIDENCE_COLUMN_RE.search(column) and _is_number(value)
+    ]
+    if not cells:
+        return None
+    low = sum(c < threshold for c in cells)
+    return {
+        "threshold": threshold,
+        "cells": len(cells),
+        "low": low,
+        "rate": _safe_div(low, len(cells)),
+    }
+
+
+def _is_number(value):
+    try:
+        float(value)
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def compute_metrics(
+    ground_truth,
+    predictions,
+    multi_marked_pages=(),
+    error_pages=(),
+    low_confidence_threshold=0.5,
+):
+    """
+    Pure function: compare predictions with ground truth.
+    Images missing from predictions count as fully wrong (and as unread).
+    """
+    overall = Group()
+    by_device, by_input_type = defaultdict(Group), defaultdict(Group)
+    by_verified = {"verified": Group(), "unverified": Group()}
+    by_label = defaultdict(Counter)
+    unread, matched_rows = [], []
+
+    for image, entry in sorted(ground_truth.items()):
+        labels = entry["labels"]
+        row = predictions.get(image)
+        if row is None:
+            unread.append(image)
+        else:
+            matched_rows.append(row)
+        slices = (
+            overall,
+            by_device[entry.get("device") or UNKNOWN],
+            by_input_type[entry.get("input_type") or UNKNOWN],
+            by_verified["verified" if entry.get("verified") else "unverified"],
+        )
+        for group in slices:
+            group.add_page(labels, row)
+        for label, expected in labels.items():
+            by_label[label].add(expected, None if row is None else row.get(label))
+
+    evaluated = set(ground_truth)
+    return {
+        "images": len(ground_truth),
+        "unread_images": sorted(unread),
+        "error_pages": sorted(set(error_pages) & evaluated),
+        "multi_marked_pages": sorted(set(multi_marked_pages) & evaluated),
+        "overall": overall.summary(),
+        "by_device": {k: v.summary() for k, v in sorted(by_device.items())},
+        "by_input_type": {k: v.summary() for k, v in sorted(by_input_type.items())},
+        "by_verified": {k: v.summary() for k, v in by_verified.items() if v.pages},
+        "by_label": {k: v.summary() for k, v in sorted(by_label.items())},
+        "low_confidence": _low_confidence(matched_rows, low_confidence_threshold),
+    }
+
+
+# ---------------------------------------------------------------- reporting
+def _pct(value):
+    return "n/a" if value is None else f"{value * 100:.2f}%"
+
+
+def _summary_row(name, s):
+    return (
+        f"| {name} | {s['pages']} | {s['fields']} | {_pct(s['accuracy'])} "
+        f"| {_pct(s['page_exact_match'])} | {_pct(s['marked']['precision'])} "
+        f"| {_pct(s['marked']['recall'])} | {_pct(s['blank']['precision'])} "
+        f"| {_pct(s['blank']['recall'])} | {s['overmarked_fields']} |"
+    )
+
+
+def _table(title, groups):
+    lines = [
+        f"### {title}",
+        "",
+        "| group | pages | fields | accuracy | page exact | marked P | marked R "
+        "| blank P | blank R | multi-mark |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    lines += [_summary_row(name, summary) for name, summary in groups.items()]
+    return lines + [""]
+
+
+def render_markdown(metrics, worst_labels=10):
+    lines = ["# OMR accuracy benchmark", ""]
+    lines += _table("Overall", {"all": metrics["overall"]})
+    lines += _table("By device", metrics["by_device"])
+    lines += _table("By input type", metrics["by_input_type"])
+    lines += _table("By label verification", metrics["by_verified"])
+    if "unverified" in metrics["by_verified"]:
+        lines += [
+            "> `unverified` labels were written by a visual agent and not yet "
+            "confirmed by a human; treat them as provisional.",
+            "",
+        ]
+    worst = sorted(
+        (
+            (name, s)
+            for name, s in metrics["by_label"].items()
+            if s["accuracy"] is not None
+        ),
+        key=lambda item: item[1]["accuracy"],
+    )[:worst_labels]
+    lines += ["### Lowest-accuracy labels", ""]
+    lines += ["| label | fields | accuracy |", "|---|---|---|"]
+    lines += [f"| {n} | {s['fields']} | {_pct(s['accuracy'])} |" for n, s in worst]
+    lines.append("")
+    lines += [
+        f"- multi-marked pages (flagged by pipeline): "
+        f"{len(metrics['multi_marked_pages'])}",
+        f"- error pages (no marker / unreadable): {len(metrics['error_pages'])}",
+        f"- images without any prediction: {len(metrics['unread_images'])}",
+    ]
+    confidence = metrics["low_confidence"]
+    if confidence:
+        lines.append(
+            f"- low-confidence cells (< {confidence['threshold']}): "
+            f"{confidence['low']}/{confidence['cells']} ({_pct(confidence['rate'])})"
+        )
+    else:
+        lines.append("- low-confidence rate: n/a (no confidence column in output)")
+    return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------- pipeline
+def run_pipeline(dataset_dir, output_dir):
+    # Imported lazily so the metric code works without the pipeline's dependencies
+    from src.entry import entry_point
+
+    args = {
+        "autoAlign": False,
+        "debug": False,
+        "input_paths": [str(dataset_dir)],
+        "output_dir": str(output_dir),
+        "setLayout": False,
+        "silent": True,
+    }
+    # Some configs set show_image_level > 0; never block on a GUI window
+    with patch("src.utils.interaction.InteractionUtils.show"), patch(
+        "matplotlib.pyplot.show"
+    ), patch("cv2.waitKey", return_value=ord("q")), patch("cv2.destroyAllWindows"):
+        entry_point(Path(dataset_dir), args)
+
+
+def measure(
+    dataset_dir,
+    output_dir=None,
+    ground_truth_path=None,
+    skip_run=False,
+    verified_only=False,
+    low_confidence_threshold=0.5,
+):
+    dataset_dir = Path(dataset_dir)
+    ground_truth = load_ground_truth(
+        ground_truth_path or dataset_dir / GROUND_TRUTH_FILENAME
+    )
+    if verified_only:
+        ground_truth = {k: v for k, v in ground_truth.items() if v.get("verified")}
+
+    if output_dir is None:
+        output_dir = tempfile.mkdtemp(prefix="omr_benchmark_")
+    elif not skip_run and Path(output_dir).exists() and any(Path(output_dir).iterdir()):
+        # the pipeline appends to existing CSVs, which would mix old rows in
+        raise SystemExit(f"Output directory is not empty: {output_dir}")
+    if not skip_run:
+        run_pipeline(dataset_dir, output_dir)
+
+    predictions, multi_pages, error_pages = load_predictions(
+        output_dir, dataset_dir, ground_truth.keys()
+    )
+    metrics = compute_metrics(
+        ground_truth,
+        predictions,
+        multi_pages,
+        error_pages,
+        low_confidence_threshold,
+    )
+    metrics["output_dir"] = str(output_dir)
+    return metrics
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument(
+        "-i", "--inputDir", dest="dataset_dir", default=DEFAULT_DATASET_DIR
+    )
+    parser.add_argument("--ground-truth", dest="ground_truth_path")
+    parser.add_argument("-o", "--outputDir", dest="output_dir")
+    parser.add_argument(
+        "--skip-run",
+        action="store_true",
+        help="do not run the pipeline, read existing CSVs from --outputDir",
+    )
+    parser.add_argument(
+        "--verified-only", action="store_true", help="drop unverified labels entirely"
+    )
+    parser.add_argument("--min-accuracy", type=float, default=None)
+    parser.add_argument("--low-confidence-threshold", type=float, default=0.5)
+    parser.add_argument("--report-json", help="default: <outputDir>/accuracy.json")
+    parser.add_argument("--report-md", help="default: <outputDir>/accuracy.md")
+    args = parser.parse_args(argv)
+    if args.skip_run and not args.output_dir:
+        parser.error("--skip-run needs --outputDir")
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    metrics = measure(
+        args.dataset_dir,
+        args.output_dir,
+        args.ground_truth_path,
+        args.skip_run,
+        args.verified_only,
+        args.low_confidence_threshold,
+    )
+    markdown = render_markdown(metrics)
+    out = Path(metrics["output_dir"])
+    json_path = Path(args.report_json or out / "accuracy.json")
+    md_path = Path(args.report_md or out / "accuracy.md")
+    json_path.write_text(json.dumps(metrics, indent=2, ensure_ascii=False))
+    md_path.write_text(markdown)
+    print(markdown)
+    print(f"Reports: {json_path}, {md_path}")
+
+    accuracy = metrics["overall"]["accuracy"]
+    if accuracy is None:
+        print("Nothing to evaluate: no labelled fields.", file=sys.stderr)
+        return 2
+    if args.min_accuracy is not None and accuracy < args.min_accuracy:
+        print(
+            f"FAIL: accuracy {accuracy:.4f} < required {args.min_accuracy:.4f}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
