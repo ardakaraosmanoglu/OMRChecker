@@ -1,0 +1,140 @@
+{
+  "pageDimensions": [
+    1240,
+    1754
+  ],
+  "bubbleDimensions": [
+    22,
+    22
+  ],
+  "customLabels": {
+    "PhoneNumber": [
+      "phone1..10"
+    ],
+    "KurumNo": [
+      "kurumNo"
+    ],
+    "ExamNo": [
+      "examNo"
+    ]
+  },
+  "preProcessors": [
+    {
+      "name": "CropOnMarkers",
+      "options": {
+        "relativePath": "omr_marker.jpg",
+        "sheetToMarkerWidthRatio": 17
+      }
+    }
+  ],
+  "fieldBlocks": {
+    "PhoneNumber": {
+      "fieldType": "QTYPE_INT",
+      "fieldLabels": [
+        "phone1..10"
+      ],
+      "bubblesGap": 25.7,
+      "labelsGap": 45.5,
+      "origin": [
+        42,
+        137
+      ]
+    },
+    "ExamNo": {
+      "bubbleValues": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9"
+      ],
+      "direction": "horizontal",
+      "fieldLabels": [
+        "examNo"
+      ],
+      "bubblesGap": 45.5,
+      "labelsGap": 10,
+      "origin": [
+        755,
+        285
+      ]
+    },
+    "KurumNo": {
+      "bubbleValues": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9"
+      ],
+      "direction": "horizontal",
+      "fieldLabels": [
+        "kurumNo"
+      ],
+      "bubblesGap": 45.5,
+      "labelsGap": 0,
+      "origin": [
+        755,
+        200
+      ]
+    },
+    "MCQBlock1": {
+      "fieldType": "QTYPE_MCQ5",
+      "origin": [
+        90,
+        440
+      ],
+      "fieldLabels": [
+        "q1..40"
+      ],
+      "bubblesGap": 49,
+      "labelsGap": 31
+    },
+    "MCQBlock2": {
+      "fieldType": "QTYPE_MCQ5",
+      "origin": [
+        395,
+        440
+      ],
+      "fieldLabels": [
+        "q41..80"
+      ],
+      "bubblesGap": 48,
+      "labelsGap": 30.9
+    },
+    "MCQBlock3": {
+      "fieldType": "QTYPE_MCQ5",
+      "origin": [
+        690,
+        440
+      ],
+      "fieldLabels": [
+        "q81..120"
+      ],
+      "bubblesGap": 49,
+      "labelsGap": 30.9
+    },
+    "MCQBlock4": {
+      "fieldType": "QTYPE_MCQ5",
+      "origin": [
+        990,
+        440
+      ],
+      "fieldLabels": [
+        "q121..160"
+      ],
+      "bubblesGap": 48,
+      "labelsGap": 30.9
+    }
+  }
+}
