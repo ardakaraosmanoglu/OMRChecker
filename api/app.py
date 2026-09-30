@@ -11,9 +11,11 @@ Environment settings:
     OMR_DEBUG             "1" enables Flask debug mode for `python -m api.app`
 """
 
+import ipaddress
 import json
 import logging
 import os
+import re
 import sys
 
 from flask import Flask, jsonify, send_from_directory
@@ -44,12 +46,17 @@ HTTP_ERROR_CODES = {
 _REGEX_CHARS = set("*?[($^")
 
 
-def _strip_ipv6_host(origin):
-    """Drop a bracketed IPv6 literal host ("http://[::1]:3000") before the regex scan"""
+def _is_ipv6_origin(origin):
+    """True for http(s)://[<valid IPv6>][:port] with no regex chars outside the host"""
     scheme, sep, rest = origin.partition("://")
-    if sep and rest.startswith("[") and "]" in rest:
-        return scheme + sep + rest.split("]", 1)[1]
-    return origin
+    if scheme not in ("http", "https") or not rest.startswith("["):
+        return False
+    host, closed, tail = rest[1:].partition("]")
+    try:
+        ipaddress.IPv6Address(host)
+    except ValueError:
+        return False
+    return bool(closed) and not _REGEX_CHARS & set(tail)
 
 
 def _cors_origins():
@@ -60,7 +67,12 @@ def _cors_origins():
         origin = item.strip().rstrip("/")  # browsers send Origin without a slash
         if not origin:
             continue
-        if origin != "*" and _REGEX_CHARS & set(_strip_ipv6_host(origin)):
+        if _is_ipv6_origin(origin):
+            # flask-cors reads any origin containing "[" as a regex: escape it and
+            # anchor the end so "[::1]" is not taken as a character class
+            origins.append(re.escape(origin) + "$")
+            continue
+        if origin != "*" and _REGEX_CHARS & set(origin):
             logging.getLogger(__name__).warning(
                 "Ignoring OMR_CORS_ORIGINS entry %r: wildcards are only allowed "
                 "as a lone '*'",

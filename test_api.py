@@ -15,6 +15,7 @@ import io
 import json
 import logging
 import os
+import re
 import shutil
 import struct
 import sys
@@ -1019,16 +1020,11 @@ def test_cors_ipv6_literal_origin_is_kept():
 
     os.environ["OMR_CORS_ORIGINS"] = "http://[::1]:3000"
     try:
-        assert _cors_origins() == ["http://[::1]:3000"]
+        assert _cors_origins() == [re.escape("http://[::1]:3000") + "$"]
     finally:
         del os.environ["OMR_CORS_ORIGINS"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="QA: flask-cors treats origins containing '[' as regexes, so the kept "
-    "IPv6 origin never matches itself and 'http://1:3000' matches instead",
-)
 def test_cors_ipv6_origin_preflight_matches_exactly(make_client):
     client = make_client({"OMR_CORS_ORIGINS": "http://[::1]:3000"})
 
@@ -1041,6 +1037,18 @@ def test_cors_ipv6_origin_preflight_matches_exactly(make_client):
 
     assert allowed("http://[::1]:3000") == "http://[::1]:3000"
     assert allowed("http://1:3000") is None
+    assert allowed("http://[::1]:30001") is None
+    assert allowed("http://[::1]:3000.evil.com") is None
+
+
+def test_cors_ipv6_wildcard_in_brackets_is_dropped():
+    from api.app import _cors_origins
+
+    os.environ["OMR_CORS_ORIGINS"] = "http://[*]:3000,http://[::1]:*,[::1]"
+    try:
+        assert _cors_origins() == []
+    finally:
+        del os.environ["OMR_CORS_ORIGINS"]
 
 
 def test_page_dimensions_limit_follows_pixel_env(client, monkeypatch):
