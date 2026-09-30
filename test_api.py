@@ -1024,6 +1024,25 @@ def test_cors_ipv6_literal_origin_is_kept():
         del os.environ["OMR_CORS_ORIGINS"]
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="QA: flask-cors treats origins containing '[' as regexes, so the kept "
+    "IPv6 origin never matches itself and 'http://1:3000' matches instead",
+)
+def test_cors_ipv6_origin_preflight_matches_exactly(make_client):
+    client = make_client({"OMR_CORS_ORIGINS": "http://[::1]:3000"})
+
+    def allowed(origin):
+        response = client.options(
+            "/api/health",
+            headers={"Origin": origin, "Access-Control-Request-Method": "POST"},
+        )
+        return response.headers.get("Access-Control-Allow-Origin")
+
+    assert allowed("http://[::1]:3000") == "http://[::1]:3000"
+    assert allowed("http://1:3000") is None
+
+
 def test_page_dimensions_limit_follows_pixel_env(client, monkeypatch):
     template = json.loads(Path("samples/sample1/template.json").read_text())
     assert client.post("/api/omr/validate-template", json=template).get_json()["valid"]
