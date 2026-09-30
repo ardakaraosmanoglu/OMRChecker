@@ -342,6 +342,31 @@ def test_private_dirs_sees_the_root_when_input_is_the_private_folder(tmp_path):
     assert private_dirs(tmp_path / "scan") == []  # only the bare name counts
 
 
+def test_dot_input_from_inside_private_is_still_private(tmp_path, monkeypatch):
+    """cd private && -i . has no usable name: the guards must not go silent."""
+    from src.tests.benchmark import measure_accuracy as module
+
+    calls = []
+    monkeypatch.setattr(module, "run_pipeline", lambda d, o: calls.append(o))
+    private = tmp_path / "tyt" / "private"
+    private.mkdir(parents=True)
+    (private / GROUND_TRUTH_FILENAME).write_text(
+        json.dumps({"m001.jpg": {"input_type": "mobile", "labels": {"q1": "A"}}})
+    )
+    monkeypatch.chdir(private)
+
+    for spelling in (".", "", "../private", "out/.."):
+        assert module.single_private_dir(spelling or ".") == private
+    leak = tmp_path / "leak"
+    with pytest.raises(SystemExit, match="private"):
+        measure(".", leak)
+    with pytest.raises(SystemExit, match="private"):
+        measure(".")  # no -o: used to fall back to a world-readable mkdtemp
+    assert calls == [] and not leak.exists()
+    measure(".", private / "out")
+    assert calls == [private / "out"]
+
+
 def test_every_private_folder_is_git_ignored():
     root = Path(__file__).resolve().parents[2]
     probe = "samples/edge_cases/not_yet_created/private/out/Results/x.csv"

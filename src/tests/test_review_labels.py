@@ -248,6 +248,22 @@ def test_private_input_root_keeps_review_output_inside_it(tmp_path):
     keys = ["m001.jpg"]  # keys carry no 'private' part when -i is the folder itself
 
     assert _default_out(private, keys) == private / "review"
+    leak = tmp_path / "leak"
     with pytest.raises(SystemExit, match="below"):
-        _check_out_is_private(tmp_path / "leak", private, keys)
+        _check_out_is_private(leak, private, keys)
+    assert not leak.exists()
     _check_out_is_private(private / "review", private, keys)
+
+
+def test_dot_input_from_inside_private_keeps_review_output_inside_it(
+    tmp_path, monkeypatch
+):
+    private = tmp_path / "x" / "private"
+    private.mkdir(parents=True)
+    monkeypatch.chdir(private)
+    for spelling in (".", "", "../private"):
+        assert _default_out(spelling or ".", ["m001.jpg"]) == private / "review"
+    leak = tmp_path / "leak"
+    with pytest.raises(SystemExit, match="below"):
+        _check_out_is_private(leak, ".", ["m001.jpg"])
+    assert not leak.exists()

@@ -26,6 +26,7 @@ only be written below a "private" folder (git-ignored), never to a shared path.
 
 import argparse
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -181,8 +182,10 @@ def _align(template, image_path):
 # ---------------------------------------------------------------- review run
 def _private_dir_of(dataset_dir, key):
     """The 'private' folder that holds this page, None for a public page."""
-    if Path(dataset_dir).name == PRIVATE_DIR:  # -i <private>: the root is the folder
-        return Path(dataset_dir)
+    # abspath so "-i ." from inside private/ still has its name; never resolve()
+    root = Path(os.path.abspath(dataset_dir))
+    if root.name == PRIVATE_DIR:  # -i <private>: the root is the folder itself
+        return root
     parts = Path(key).parent.parts
     if PRIVATE_DIR in parts:
         return Path(dataset_dir, *parts[: parts.index(PRIVATE_DIR) + 1])
