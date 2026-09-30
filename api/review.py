@@ -1,0 +1,157 @@
+"""
+Manual-review flags for OMR results.
+
+Post-processing done purely on the adapter output, so the adapter stays
+untouched. Low-confidence flags are only produced when the result carries
+``confidence`` (sheet level) and/or ``field_confidence`` (field level), so the
+core can start emitting them later without any change here.
+
+Added to every result:
+    review: {
+        needs_review: bool,
+        reasons: [str],              # multi_marked | incomplete_field
+                                     # | low_confidence | processing_error
+        threshold: float,
+        confidence: float | None,    # sheet level, when available
+        fields: {field: {value, flag, flags, confidence}},
+    }
+Batch results additionally get ``review_count`` and ``review_queue``.
+"""
+
+from src.utils.parsing import parse_fields
+
+from api.utils import DEFAULT_REVIEW_THRESHOLD, env_float
+
+FLAG_OK = "ok"
+FLAG_MULTI = "multi_marked"
+FLAG_EMPTY = "empty"
+FLAG_LOW = "low_confidence"
+
+# Most severe first; decides the single ``flag`` reported per field
+_FLAG_PRIORITY = (FLAG_MULTI, FLAG_LOW, FLAG_EMPTY)
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _label_groups(template_data):
+    """customLabels of the template -> {concatenated field: [raw columns]}"""
+    groups = {}
+    custom_labels = (template_data or {}).get("customLabels")
+    if not isinstance(custom_labels, dict):
+        return groups
+    for name, labels in custom_labels.items():
+        try:
+            groups[name] = parse_fields(name, labels)
+        except Exception:  # template already validated; never fail the request
+            continue
+    return groups
+
+
+def _field_review(field, value, raw, columns, field_conf, threshold):
+    """Flags/confidence of one (possibly concatenated) field"""
+    flags = []
+    col_values = [raw.get(col, value) for col in columns] if raw else [value]
+
+    # ponytail: a column with >1 character means several bubbles were read as
+    # marked; breaks for templates with multi-character bubbleValues.
+    if any(isinstance(v, str) and len(v) > 1 for v in col_values):
+        flags.append(FLAG_MULTI)
+    if any(not str(v).strip() for v in col_values):
+        flags.append(FLAG_EMPTY)
+
+    confs = [field_conf.get(c) for c in [field, *columns]]
+    confs = [c for c in confs if _is_number(c)]
+    confidence = min(confs) if confs else None
+    if confidence is not None and confidence < threshold:
+        flags.append(FLAG_LOW)
+
+    primary = next((f for f in _FLAG_PRIORITY if f in flags), FLAG_OK)
+    return {
+        "value": value,
+        "flag": primary,
+        "flags": flags,
+        "confidence": confidence,
+    }
+
+
+def build_review(result, groups=None, threshold=None):
+    """Build the ``review`` block for one result dict"""
+    threshold = (
+        env_float("OMR_REVIEW_THRESHOLD", DEFAULT_REVIEW_THRESHOLD)
+        if threshold is None
+        else threshold
+    )
+    review = {
+        "needs_review": False,
+        "reasons": [],
+        "threshold": threshold,
+        "confidence": None,
+        "fields": {},
+    }
+
+    if result.get("status") != "success":
+        review["needs_review"] = True
+        review["reasons"] = ["processing_error"]
+        return review
+
+    groups = groups or {}
+    response = result.get("response") or {}
+    raw = result.get("raw_response") or {}
+    field_conf = result.get("field_confidence")
+    field_conf = field_conf if isinstance(field_conf, dict) else {}
+    sheet_conf = result.get("confidence")
+    if _is_number(sheet_conf):
+        review["confidence"] = sheet_conf
+
+    reasons = set()
+    for field, value in response.items():
+        columns = groups.get(field, [field])
+        entry = _field_review(field, value, raw, columns, field_conf, threshold)
+        review["fields"][field] = entry
+        if FLAG_MULTI in entry["flags"]:
+            reasons.add(FLAG_MULTI)
+        if FLAG_LOW in entry["flags"]:
+            reasons.add(FLAG_LOW)
+        # Blank answers are normal; a blank column in a multi-column field
+        # (phone number, roll...) is most likely a failed read.
+        if FLAG_EMPTY in entry["flags"] and field in groups:
+            reasons.add("incomplete_field")
+
+    if (result.get("metadata") or {}).get("multi_marked"):
+        reasons.add(FLAG_MULTI)
+    if review["confidence"] is not None and review["confidence"] < threshold:
+        reasons.add(FLAG_LOW)
+
+    review["reasons"] = sorted(reasons)
+    review["needs_review"] = bool(reasons)
+    return review
+
+
+def annotate_review(result, template_data=None, threshold=None):
+    """Add ``review`` (and batch ``review_queue``) to a single/batch result"""
+    groups = _label_groups(template_data)
+
+    if isinstance(result.get("results"), list):
+        queue = []
+        for item in result["results"]:
+            _annotate_one(item, groups, threshold)
+            if item["review"]["needs_review"]:
+                queue.append(
+                    {
+                        "file_name": item.get("file_name"),
+                        "reasons": item["review"]["reasons"],
+                    }
+                )
+        result["review_count"] = len(queue)
+        result["review_queue"] = queue
+    else:
+        _annotate_one(result, groups, threshold)
+    return result
+
+
+def _annotate_one(item, groups, threshold):
+    if item.get("status") == "error":
+        item.setdefault("error_code", "processing_failed")
+    item["review"] = build_review(item, groups, threshold)

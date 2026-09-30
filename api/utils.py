@@ -13,8 +13,8 @@ import cv2
 import numpy as np
 
 
-ALLOWED_IMAGE_EXTENSIONS = {'png', 'jpg', 'jpeg'}
-ALLOWED_JSON_EXTENSIONS = {'json'}
+ALLOWED_IMAGE_EXTENSIONS = {"png", "jpg", "jpeg"}
+ALLOWED_JSON_EXTENSIONS = {"json"}
 
 
 def allowed_file(filename, extensions=None):
@@ -31,8 +31,7 @@ def allowed_file(filename, extensions=None):
     if extensions is None:
         extensions = ALLOWED_IMAGE_EXTENSIONS
 
-    return '.' in filename and \
-           filename.rsplit('.', 1)[1].lower() in extensions
+    return "." in filename and filename.rsplit(".", 1)[1].lower() in extensions
 
 
 def save_uploaded_file(file, upload_folder):
@@ -63,7 +62,7 @@ def cleanup_temp_files(temp_files):
         try:
             if isinstance(filepath, str) and os.path.exists(filepath):
                 os.remove(filepath)
-        except Exception as e:
+        except Exception:
             # Silent fail for cleanup
             pass
 
@@ -79,62 +78,61 @@ def validate_template_json(template_data, return_details=False):
     Returns:
         Boolean (if return_details=False) or dict with validation results
     """
+    from copy import deepcopy
+
+    from src.defaults import TEMPLATE_DEFAULTS
+    from src.utils.parsing import OVERRIDE_MERGER
     from src.utils.validations import validate_template_json as core_validate
-    import jsonschema
 
     errors = []
     warnings = []
 
-    try:
-        # Use the built-in validator
-        core_validate(template_data, "api_template_validation")
-        is_valid = True
-    except Exception as e:
-        is_valid = False
-        errors.append(str(e))
+    if not isinstance(template_data, dict):
+        errors.append("Template must be a JSON object")
+    else:
+        try:
+            # Same flow as the CLI: user template is merged over the defaults first
+            merged = OVERRIDE_MERGER.merge(deepcopy(TEMPLATE_DEFAULTS), template_data)
+            core_validate(merged, "api_template_validation")
+        except Exception as e:
+            errors.append(str(e))
 
-        # Additional checks
-        if 'pageDimensions' not in template_data:
-            errors.append("Missing 'pageDimensions'")
+            # Additional checks
+            if "pageDimensions" not in template_data:
+                errors.append("Missing 'pageDimensions'")
 
-        if 'bubbleDimensions' not in template_data:
-            errors.append("Missing 'bubbleDimensions'")
+            if "bubbleDimensions" not in template_data:
+                errors.append("Missing 'bubbleDimensions'")
 
-        if 'fieldBlocks' not in template_data or not template_data['fieldBlocks']:
-            errors.append("Missing or empty 'fieldBlocks'")
+            if not template_data.get("fieldBlocks"):
+                errors.append("Missing or empty 'fieldBlocks'")
 
-        # Check field blocks
-        if 'fieldBlocks' in template_data:
-            for block_name, block_config in template_data['fieldBlocks'].items():
+        field_blocks = template_data.get("fieldBlocks")
+        if isinstance(field_blocks, dict):
+            for block_name, block_config in field_blocks.items():
+                if not isinstance(block_config, dict):
+                    errors.append(f"Block '{block_name}' must be an object")
+                    continue
                 # Either fieldType OR (bubbleValues + direction) is required
-                has_field_type = 'fieldType' in block_config
-                has_custom_values = 'bubbleValues' in block_config and 'direction' in block_config
+                has_field_type = "fieldType" in block_config
+                has_custom_values = (
+                    "bubbleValues" in block_config and "direction" in block_config
+                )
                 if not has_field_type and not has_custom_values:
-                    errors.append(f"Block '{block_name}' missing 'fieldType' or 'bubbleValues'+'direction'")
+                    errors.append(
+                        f"Block '{block_name}' missing 'fieldType' or 'bubbleValues'+'direction'"
+                    )
 
-                if 'origin' not in block_config:
+                if "origin" not in block_config:
                     errors.append(f"Block '{block_name}' missing 'origin'")
 
-                if 'fieldLabels' not in block_config:
+                if "fieldLabels" not in block_config:
                     warnings.append(f"Block '{block_name}' missing 'fieldLabels'")
 
-        if return_details:
-            return {
-                'valid': len(errors) == 0,
-                'errors': errors,
-                'warnings': warnings
-            }
+    if return_details:
+        return {"valid": len(errors) == 0, "errors": errors, "warnings": warnings}
 
-        return len(errors) == 0
-
-    except Exception as e:
-        if return_details:
-            return {
-                'valid': False,
-                'errors': [str(e)],
-                'warnings': []
-            }
-        return False
+    return len(errors) == 0
 
 
 def validate_config_json(config_data):
@@ -151,9 +149,6 @@ def validate_config_json(config_data):
         # Basic validation - config is optional so just check structure
         if not isinstance(config_data, dict):
             return False
-
-        # Check for known keys (optional)
-        known_keys = ['dimensions', 'threshold_params', 'outputs', 'alignment_params']
 
         return True
 
@@ -172,10 +167,10 @@ def numpy_to_base64(image_array):
         Base64 encoded string
     """
     # Encode image to PNG format
-    _, buffer = cv2.imencode('.png', image_array)
+    _, buffer = cv2.imencode(".png", image_array)
 
     # Convert to base64
-    base64_str = base64.b64encode(buffer).decode('utf-8')
+    base64_str = base64.b64encode(buffer).decode("utf-8")
 
     return base64_str
 
@@ -232,16 +227,20 @@ def create_csv_response(result_data):
         Flask send_file response with CSV
     """
     # Convert results to DataFrame
-    if 'results' in result_data:
+    if "results" in result_data:
         # Batch results
-        df = pd.DataFrame(result_data['results'])
+        df = pd.DataFrame(result_data["results"])
     else:
         # Single result
-        df = pd.DataFrame([{
-            'file_name': result_data.get('file_name', 'unknown'),
-            'status': result_data.get('status', 'success'),
-            **result_data.get('response', {})
-        }])
+        df = pd.DataFrame(
+            [
+                {
+                    "file_name": result_data.get("file_name", "unknown"),
+                    "status": result_data.get("status", "success"),
+                    **result_data.get("response", {}),
+                }
+            ]
+        )
 
     # Create CSV in memory
     output = StringIO()
@@ -249,13 +248,13 @@ def create_csv_response(result_data):
     output.seek(0)
 
     # Convert to bytes
-    csv_bytes = BytesIO(output.getvalue().encode('utf-8'))
+    csv_bytes = BytesIO(output.getvalue().encode("utf-8"))
 
     return send_file(
         csv_bytes,
-        mimetype='text/csv',
+        mimetype="text/csv",
         as_attachment=True,
-        download_name='omr_results.csv'
+        download_name="omr_results.csv",
     )
 
 
@@ -271,15 +270,13 @@ def get_default_config():
             "display_width": 1240,
             "display_height": 1754,
             "processing_height": 1754,
-            "processing_width": 1240
+            "processing_width": 1240,
         },
-        "threshold_params": {
-            "MIN_JUMP": 10
-        },
+        "threshold_params": {"MIN_JUMP": 10},
         "outputs": {
             "filter_out_multimarked_files": False,
-            "show_image_level": 0  # Disable image display for API
-        }
+            "show_image_level": 0,  # Disable image display for API
+        },
     }
 
 
@@ -294,5 +291,169 @@ def get_default_template():
         "pageDimensions": [1240, 1754],
         "bubbleDimensions": [18, 18],
         "preProcessors": [],
-        "fieldBlocks": {}
+        "fieldBlocks": {},
     }
+
+
+# ---------------------------------------------------------------------------
+# Error model, env settings and upload/input validation
+# ---------------------------------------------------------------------------
+
+DEFAULT_MAX_IMAGES = 100
+DEFAULT_REVIEW_THRESHOLD = 0.5  # ponytail: placeholder until core confidence is tuned
+
+# Leading bytes of the only formats we accept (extension alone is never trusted)
+IMAGE_SIGNATURES = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")
+
+_TRUE_VALUES = {"true", "1", "yes", "on"}
+_FALSE_VALUES = {"false", "0", "no", "off", ""}
+
+
+class ApiError(Exception):
+    """Client-facing error rendered as {status, error_code, message}"""
+
+    def __init__(self, status_code, error_code, message, details=None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.error_code = error_code
+        self.message = message
+        self.details = details
+
+
+def error_body(error_code, message, details=None):
+    """Uniform JSON error body"""
+    body = {"status": "error", "error_code": error_code, "message": message}
+    if details:
+        body["details"] = details
+    return body
+
+
+def env_int(name, default):
+    """Read a positive int from the environment, falling back on bad values"""
+    try:
+        value = int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
+def env_float(name, default):
+    """Read a float from the environment, falling back on bad values"""
+    try:
+        return float(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def parse_bool(value, name, default=False):
+    """Strictly parse a boolean option; anything unknown is a 400"""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in _TRUE_VALUES:
+        return True
+    if text in _FALSE_VALUES:
+        return False
+    raise ApiError(400, "invalid_parameter", f"'{name}' must be a boolean (true/false)")
+
+
+def load_json_bytes(raw, what):
+    """Decode uploaded/posted bytes into a JSON object"""
+    if not raw or not raw.strip():
+        raise ApiError(400, "empty_file", f"{what} is empty")
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ApiError(400, "invalid_json", f"{what} is not valid JSON") from None
+    if not isinstance(data, dict):
+        raise ApiError(400, "invalid_json", f"{what} must be a JSON object")
+    return data
+
+
+def read_image_upload(file_storage, what="image"):
+    """
+    Read and verify an uploaded image: extension allow-list, non-empty,
+    JPEG/PNG signature and a real cv2 decode.
+
+    Returns:
+        Tuple (bytes, sanitized file name)
+    """
+    filename = file_storage.filename or ""
+    if not filename:
+        raise ApiError(400, "invalid_image", f"Uploaded {what} has no file name")
+    if not allowed_file(filename):
+        raise ApiError(
+            400,
+            "invalid_file_type",
+            f"Invalid {what} file type. Allowed: png, jpg, jpeg",
+        )
+
+    data = file_storage.read()
+    if not data:
+        raise ApiError(400, "empty_file", f"Uploaded {what} is empty")
+    if not data.startswith(IMAGE_SIGNATURES):
+        raise ApiError(
+            400, "invalid_image", f"Uploaded {what} is not a valid PNG/JPEG image"
+        )
+    decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
+    if decoded is None:
+        raise ApiError(
+            400, "invalid_image", f"Uploaded {what} is corrupt and cannot be decoded"
+        )
+
+    # Only the sanitized name is ever echoed back or passed to the pipeline
+    ext = filename.rsplit(".", 1)[1].lower()
+    safe_name = secure_filename(filename)
+    if not safe_name or "." not in safe_name:
+        safe_name = f"image.{ext}"
+    return data, safe_name
+
+
+def unique_names(names):
+    """Make file names unique so review queue entries stay unambiguous"""
+    seen = {}
+    result = []
+    for name in names:
+        count = seen.get(name, 0)
+        seen[name] = count + 1
+        if count:
+            stem, dot, ext = name.rpartition(".")
+            name = f"{stem}_{count}.{ext}" if dot else f"{name}_{count}"
+        result.append(name)
+    return result
+
+
+def resolve_allowed_directory(directory):
+    """
+    Resolve a client-supplied directory against OMR_ALLOWED_DIR.
+
+    Directory mode is disabled unless OMR_ALLOWED_DIR is set. The resolved
+    real path (symlinks followed) must stay inside that root.
+    """
+    root = os.environ.get("OMR_ALLOWED_DIR", "").strip()
+    if not root:
+        raise ApiError(
+            403,
+            "directory_mode_disabled",
+            "Directory mode is disabled. Upload files as multipart/form-data.",
+        )
+    if not isinstance(directory, str) or not directory.strip():
+        raise ApiError(400, "invalid_parameter", "'directory' must be a string")
+
+    try:
+        root = os.path.realpath(root)
+        # An absolute client path replaces root in join(); containment is checked below
+        resolved = os.path.realpath(os.path.join(root, directory))
+        inside = os.path.commonpath([root, resolved]) == root
+    except ValueError:
+        raise ApiError(400, "invalid_parameter", "Invalid directory path") from None
+
+    if not inside:
+        raise ApiError(
+            403, "directory_not_allowed", "Directory is outside the allowed root"
+        )
+    if not os.path.isdir(resolved):
+        raise ApiError(404, "directory_not_found", "Directory not found")
+    return resolved
