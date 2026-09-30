@@ -252,6 +252,12 @@ class EvaluationConfig:
                     save_dir=None,
                 )
                 omr_response = get_concatenated_response(response_dict, template)
+                review_queue = template.image_instance_ops.last_review_queue
+                if len(review_queue) > 0:
+                    # Answers are kept as read, only flagged for manual check
+                    logger.warning(
+                        f"Answer key image has uncertain fields, please verify: {review_queue}"
+                    )
 
                 empty_val = template.global_empty_val
                 empty_answer_regex = (
