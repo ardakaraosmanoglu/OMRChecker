@@ -356,7 +356,7 @@ def test_dot_input_from_inside_private_is_still_private(tmp_path, monkeypatch):
     monkeypatch.chdir(private)
 
     for spelling in (".", "", "../private", "out/.."):
-        assert module.single_private_dir(spelling or ".") == private
+        assert module.single_private_dir(spelling) == private
     leak = tmp_path / "leak"
     with pytest.raises(SystemExit, match="private"):
         measure(".", leak)
@@ -365,6 +365,17 @@ def test_dot_input_from_inside_private_is_still_private(tmp_path, monkeypatch):
     assert calls == [] and not leak.exists()
     measure(".", private / "out")
     assert calls == [private / "out"]
+
+
+def test_symlink_to_private_folder_is_still_private(tmp_path):
+    from src.tests.benchmark import measure_accuracy as module
+
+    private = tmp_path / "tyt" / "private"
+    private.mkdir(parents=True)
+    link = tmp_path / "innocent"
+    link.symlink_to(private, target_is_directory=True)
+    assert module.private_dirs(link) == [link]
+    assert module.single_private_dir(link) == link
 
 
 def test_every_private_folder_is_git_ignored():

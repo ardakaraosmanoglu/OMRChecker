@@ -40,6 +40,7 @@ from src.tests.benchmark.measure_accuracy import (
     DEFAULT_DATASET_DIR,
     GROUND_TRUTH_FILENAME,
     PRIVATE_DIR,
+    is_private_root,
     is_verified,
     load_ground_truth,
     load_predictions,
@@ -184,7 +185,7 @@ def _private_dir_of(dataset_dir, key):
     """The 'private' folder that holds this page, None for a public page."""
     # abspath so "-i ." from inside private/ still has its name; never resolve()
     root = Path(os.path.abspath(dataset_dir))
-    if root.name == PRIVATE_DIR:  # -i <private>: the root is the folder itself
+    if is_private_root(root):  # -i <private> (or a symlink to it): the folder itself
         return root
     parts = Path(key).parent.parts
     if PRIVATE_DIR in parts:

@@ -67,13 +67,18 @@ def is_verified(entry):
     return entry.get("verified") is True and entry.get("labeled_by") == "human"
 
 
+def is_private_root(root):
+    """True when root is a 'private' folder, or a symlink to one (bare names only)."""
+    return PRIVATE_DIR in (root.name, Path(os.path.realpath(root)).name)
+
+
 def private_dirs(dataset_dir):
     """Every 'private' folder inside the dataset (real student data, git-ignored)."""
     # abspath, not resolve()/absolute(): "." and "x/.." must still show their real
     # name, but symlinks stay as typed (/tmp is /private/tmp on macOS, pytest
     # tmp_path lives under /private/var). rglob never yields the root itself.
     root = Path(os.path.abspath(dataset_dir))
-    if root.name == PRIVATE_DIR and root.is_dir():
+    if is_private_root(root) and root.is_dir():
         return [root]
     return sorted(d for d in root.rglob(PRIVATE_DIR) if d.is_dir())
 

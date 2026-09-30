@@ -262,8 +262,18 @@ def test_dot_input_from_inside_private_keeps_review_output_inside_it(
     private.mkdir(parents=True)
     monkeypatch.chdir(private)
     for spelling in (".", "", "../private"):
-        assert _default_out(spelling or ".", ["m001.jpg"]) == private / "review"
+        assert _default_out(spelling, ["m001.jpg"]) == private / "review"
     leak = tmp_path / "leak"
     with pytest.raises(SystemExit, match="below"):
         _check_out_is_private(leak, ".", ["m001.jpg"])
     assert not leak.exists()
+
+
+def test_symlink_to_private_folder_keeps_review_output_inside_it(tmp_path):
+    private = tmp_path / "x" / "private"
+    private.mkdir(parents=True)
+    link = tmp_path / "innocent"
+    link.symlink_to(private, target_is_directory=True)
+    assert _default_out(link, ["m001.jpg"]) == link / "review"
+    with pytest.raises(SystemExit, match="below"):
+        _check_out_is_private(tmp_path / "leak", link, ["m001.jpg"])
