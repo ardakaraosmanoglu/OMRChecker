@@ -241,3 +241,13 @@ def test_private_root_is_not_a_valid_output_and_two_folders_need_separate_runs(
     assert _default_out(tmp_path, ["tyt/private/a.jpg"]) == private / "review"
     with pytest.raises(SystemExit, match="2 'private' folders"):
         _default_out(tmp_path, ["tyt/private/a.jpg", "ayt/private/b.jpg"])
+
+
+def test_private_input_root_keeps_review_output_inside_it(tmp_path):
+    private = tmp_path / "x" / "private"
+    keys = ["m001.jpg"]  # keys carry no 'private' part when -i is the folder itself
+
+    assert _default_out(private, keys) == private / "review"
+    with pytest.raises(SystemExit, match="below"):
+        _check_out_is_private(tmp_path / "leak", private, keys)
+    _check_out_is_private(private / "review", private, keys)

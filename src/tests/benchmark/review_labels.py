@@ -181,6 +181,8 @@ def _align(template, image_path):
 # ---------------------------------------------------------------- review run
 def _private_dir_of(dataset_dir, key):
     """The 'private' folder that holds this page, None for a public page."""
+    if Path(dataset_dir).name == PRIVATE_DIR:  # -i <private>: the root is the folder
+        return Path(dataset_dir)
     parts = Path(key).parent.parts
     if PRIVATE_DIR in parts:
         return Path(dataset_dir, *parts[: parts.index(PRIVATE_DIR) + 1])
