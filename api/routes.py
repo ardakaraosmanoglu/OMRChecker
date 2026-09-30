@@ -138,6 +138,11 @@ def _process_file_upload(temp_files):
     if config_data is not None and not validate_config_json(config_data):
         raise ApiError(400, "invalid_config", "Config is invalid")
 
+    # Never let a client pick the marker path; the adapter gets marker bytes only
+    for processor in template_data.get("preProcessors") or []:
+        if isinstance(processor, dict) and isinstance(processor.get("options"), dict):
+            processor["options"].pop("relativePath", None)
+
     marker_data = None
     marker_file = request.files.get("marker")
     if marker_file:

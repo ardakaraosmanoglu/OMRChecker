@@ -2,16 +2,16 @@
 Utility functions for Flask API
 """
 
-import os
-import json
 import base64
+import json
+import os
 from io import BytesIO, StringIO
-from werkzeug.utils import secure_filename
-from flask import send_file
-import pandas as pd
+
 import cv2
 import numpy as np
-
+import pandas as pd
+from flask import send_file
+from werkzeug.utils import secure_filename
 
 ALLOWED_IMAGE_EXTENSIONS = {"png", "jpg", "jpeg"}
 ALLOWED_JSON_EXTENSIONS = {"json"}
@@ -128,6 +128,14 @@ def validate_template_json(template_data, return_details=False):
 
                 if "fieldLabels" not in block_config:
                     warnings.append(f"Block '{block_name}' missing 'fieldLabels'")
+
+    if isinstance(template_data, dict):
+        for processor in template_data.get("preProcessors") or []:
+            # Reads an image from a server path; an upload cannot supply one
+            if isinstance(processor, dict) and processor.get("name") == (
+                "FeatureBasedAlignment"
+            ):
+                errors.append("FeatureBasedAlignment is not supported over the API")
 
     if return_details:
         return {"valid": len(errors) == 0, "errors": errors, "warnings": warnings}
@@ -300,6 +308,7 @@ def get_default_template():
 # ---------------------------------------------------------------------------
 
 DEFAULT_MAX_IMAGES = 100
+DEFAULT_MAX_IMAGE_PIXELS = 50_000_000  # 50 MP; a 20000x20000 PNG is ~425 KB
 DEFAULT_REVIEW_THRESHOLD = 0.5  # ponytail: placeholder until core confidence is tuned
 
 # Leading bytes of the only formats we accept (extension alone is never trusted)
@@ -372,6 +381,27 @@ def load_json_bytes(raw, what):
     return data
 
 
+def _check_pixel_limit(data, what):
+    """Reject decompression bombs from the header, before any pixel is decoded"""
+    from PIL import Image  # matplotlib dependency; open() only parses the header
+
+    try:
+        with Image.open(BytesIO(data)) as img:
+            width, height = img.size
+    except Exception:
+        raise ApiError(
+            400, "invalid_image", f"Uploaded {what} is corrupt and cannot be decoded"
+        )
+    limit = env_int("OMR_MAX_IMAGE_PIXELS", DEFAULT_MAX_IMAGE_PIXELS)
+    if width * height > limit:
+        raise ApiError(
+            400,
+            "invalid_image",
+            f"Uploaded {what} is too large ({width}x{height}); "
+            f"maximum is {limit} pixels",
+        )
+
+
 def read_image_upload(file_storage, what="image"):
     """
     Read and verify an uploaded image: extension allow-list, non-empty,
@@ -397,7 +427,11 @@ def read_image_upload(file_storage, what="image"):
         raise ApiError(
             400, "invalid_image", f"Uploaded {what} is not a valid PNG/JPEG image"
         )
-    decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
+    _check_pixel_limit(data, what)
+    try:
+        decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
+    except cv2.error:
+        decoded = None
     if decoded is None:
         raise ApiError(
             400, "invalid_image", f"Uploaded {what} is corrupt and cannot be decoded"

@@ -1182,6 +1182,7 @@
         // All server/user data is rendered with textContent (no innerHTML).
         // ---------------------------------------------------------------
         const Review = (() => {
+          try {
             const STORAGE_KEY = 'omrReviewQueue.v1';
             const MAX_SHEETS = 500;
             const LABELS = {
@@ -1209,10 +1210,42 @@
 
             let items = load();
 
+            // Null-prototype maps: field names like "toString" must not hit Object.prototype
+            function dict() { return Object.create(null); }
+
+            // localStorage is editable by anyone: rebuild every item, drop what is malformed
+            function restore(raw) {
+                const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
+                if (!isObj(raw) || !isObj(raw.fields)) return null;
+                const fields = dict();
+                const corrections = dict();
+                for (const [name, f] of Object.entries(raw.fields)) {
+                    if (name === '__proto__' || !isObj(f)) continue;
+                    fields[name] = {
+                        value: String(f.value ?? ''),
+                        flags: Array.isArray(f.flags) ? f.flags.map(String) : [],
+                        confidence: typeof f.confidence === 'number' ? f.confidence : null
+                    };
+                }
+                for (const [name, v] of Object.entries(isObj(raw.corrections) ? raw.corrections : {})) {
+                    if (name in fields && typeof v === 'string') corrections[name] = v.slice(0, 32);
+                }
+                return {
+                    file_name: String(raw.file_name || '-'),
+                    added: Number(raw.added) || 0,
+                    needs_review: Boolean(raw.needs_review),
+                    reasons: Array.isArray(raw.reasons) ? raw.reasons.map(String) : [],
+                    threshold: typeof raw.threshold === 'number' ? raw.threshold : null,
+                    confidence: typeof raw.confidence === 'number' ? raw.confidence : null,
+                    fields,
+                    corrections
+                };
+            }
+
             function load() {
                 try {
                     const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
-                    return Array.isArray(parsed) ? parsed : [];
+                    return Array.isArray(parsed) ? parsed.map(restore).filter(Boolean) : [];
                 } catch (e) {
                     return [];
                 }
@@ -1226,7 +1259,7 @@
 
             function normalize(result) {
                 const review = result.review;
-                const fields = {};
+                const fields = dict();
                 for (const [name, f] of Object.entries(review.fields || {})) {
                     if (name === '__proto__') continue;
                     const flags = Array.isArray(f && f.flags) ? f.flags.map(String)
@@ -1245,7 +1278,7 @@
                     threshold: typeof review.threshold === 'number' ? review.threshold : null,
                     confidence: typeof review.confidence === 'number' ? review.confidence : null,
                     fields,
-                    corrections: {}
+                    corrections: dict()
                 };
             }
 
@@ -1468,7 +1501,15 @@
             });
             render();
 
-            return { ingest, clearNotice };
+            // Secondary layer: a failure here must never break the main upload flow
+            const safe = fn => (...args) => {
+                try { return fn(...args); } catch (e) { console.error('Review panel:', e); }
+            };
+            return { ingest: safe(ingest), clearNotice: safe(clearNotice) };
+          } catch (e) {
+            console.error('Review panel disabled:', e);
+            return { ingest() { }, clearNotice() { } };
+          }
         })();
     </script>
 </body>

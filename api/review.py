@@ -18,9 +18,12 @@ Added to every result:
 Batch results additionally get ``review_count`` and ``review_queue``.
 """
 
-from src.utils.parsing import parse_fields
+import logging
 
 from api.utils import DEFAULT_REVIEW_THRESHOLD, env_float
+from src.utils.parsing import parse_fields
+
+LOGGER = logging.getLogger(__name__)
 
 FLAG_OK = "ok"
 FLAG_MULTI = "multi_marked"
@@ -154,4 +157,9 @@ def annotate_review(result, template_data=None, threshold=None):
 def _annotate_one(item, groups, threshold):
     if item.get("status") == "error":
         item.setdefault("error_code", "processing_failed")
+        # Adapter messages can carry OpenCV build paths; log them, don't echo them
+        LOGGER.warning(
+            "Processing failed for %s: %s", item.get("file_name"), item.get("message")
+        )
+        item["message"] = "Image could not be processed"
     item["review"] = build_review(item, groups, threshold)

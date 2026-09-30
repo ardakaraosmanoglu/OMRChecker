@@ -157,6 +157,7 @@ OMR_ENV = (
     "OMR_CORS_ORIGINS",
     "OMR_ALLOWED_DIR",
     "OMR_MAX_IMAGES",
+    "OMR_MAX_IMAGE_PIXELS",
     "OMR_REVIEW_THRESHOLD",
 )
 
@@ -672,24 +673,71 @@ def test_temp_uploads_folder_stays_clean(client, echo_names):
     assert sorted(p.name for p in folder.iterdir()) == before
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="QA finding: cv2.imdecode pixel cap raises cv2.error -> 500 instead of 400",
-)
 def test_pixel_bomb_is_400_not_500(client):
     response = _post(client, {"image": _image(_png_header_only(60000, 60000))})
     _assert_error(response, 400, "invalid_image")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="QA finding: no pixel-count limit; a ~150KB PNG decodes to 144MB per copy",
-)
 def test_large_canvas_png_is_rejected(client, echo_names):
     ok, buf = cv2.imencode(".png", np.zeros((12000, 12000), np.uint8))  # 144MP
     assert ok and len(buf) < 1024 * 1024
     response = _post(client, {"image": _image(buf.tobytes())})
     _assert_error(response, 400, "invalid_image")
+
+
+def test_pixel_limit_is_configurable(make_client, echo_names):
+    client = make_client({"OMR_MAX_IMAGE_PIXELS": "100"})
+    _assert_error(_post(client, {"image": _image()}), 400, "invalid_image")
+    assert echo_names == []
+
+
+def _template_with(processor):
+    return json.dumps(
+        {
+            "pageDimensions": [100, 100],
+            "bubbleDimensions": [10, 10],
+            "preProcessors": [processor],
+            "fieldBlocks": {
+                "b": {
+                    "fieldType": "QTYPE_MCQ4",
+                    "origin": [1, 1],
+                    "fieldLabels": ["q1"],
+                    "bubblesGap": 20,
+                    "labelsGap": 20,
+                }
+            },
+        }
+    )
+
+
+def test_feature_alignment_reference_is_rejected(client, echo_names):
+    template = _template_with(
+        {"name": "FeatureBasedAlignment", "options": {"reference": "/etc/hosts"}}
+    )
+    response = _post(client, {"image": _image(), "template": template})
+    body = _assert_error(response, 400, "invalid_template")
+    assert "FeatureBasedAlignment" in json.dumps(body["details"])
+    assert echo_names == []
+
+
+def test_client_marker_path_is_dropped(client, monkeypatch):
+    seen = {}
+
+    def single(**kwargs):
+        seen.update(kwargs)
+        return _success({"q1": "A"}) | {"file_name": kwargs["file_name"]}
+
+    monkeypatch.setattr("api.routes.process_omr_image", single)
+    template = _template_with(
+        {
+            "name": "CropOnMarkers",
+            "options": {"relativePath": "/etc/hosts", "sheetToMarkerWidthRatio": 17},
+        }
+    )
+    response = _post(client, {"image": _image(), "template": template})
+    assert response.status_code == 200, response.get_json()
+    options = seen["template_data"]["preProcessors"][0]["options"]
+    assert "relativePath" not in options
 
 
 # --- QA security pass: directory mode --------------------------------------
@@ -865,10 +913,6 @@ def test_debugger_is_off_by_default(client):
     assert "debug=True" not in source
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="QA finding: adapter str(e) (OpenCV build paths) is echoed in a 200 body",
-)
 def test_processing_failure_message_does_not_expose_internals(client, monkeypatch):
     def fail(**kwargs):
         return {
