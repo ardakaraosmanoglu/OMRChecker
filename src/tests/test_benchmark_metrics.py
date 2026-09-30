@@ -79,6 +79,31 @@ def test_compute_metrics_synthetic():
     assert metrics["low_confidence"] is None
     assert "n/a" in render_markdown(metrics)
 
+    # processed accuracy ignores the unread scan page (4 fields), end-to-end keeps it
+    assert overall["processed_pages"] == 2
+    assert overall["processed_fields"] == 8
+    assert overall["processed_accuracy"] == pytest.approx(5 / 8, abs=1e-4)
+    assert metrics["rejection"]["expected_error_pages"] == 0
+
+
+def test_expected_error_pages():
+    ground_truth = {
+        "black.jpg": {"expected_error": True, "labels": {}, "input_type": "mobile"},
+        "photo.jpg": {"expected_error": True, "labels": {}, "input_type": "mobile"},
+        "sheet.jpg": {"labels": {"q1": "A"}, "input_type": "mobile"},
+    }
+    predictions = {"photo.jpg": {"q1": "B"}, "sheet.jpg": {"q1": "A"}}
+    metrics = compute_metrics(ground_truth, predictions, error_pages={"black.jpg"})
+
+    assert metrics["overall"]["pages"] == 1  # only the real sheet is scored
+    assert metrics["overall"]["accuracy"] == 1.0
+    assert metrics["rejection"] == {
+        "expected_error_pages": 2,
+        "correctly_rejected": 1,
+        "falsely_accepted": ["photo.jpg"],
+    }
+    assert "correctly rejected: 1/2" in render_markdown(metrics)
+
 
 def test_low_confidence_rate():
     predictions = {
@@ -132,8 +157,10 @@ def test_load_predictions_and_cli_gate(tmp_path, capsys):
 
 
 def test_dataset_run():
-    """Runs the real pipeline on the labelled set; skipped while it is absent."""
-    if not os.path.exists(Path(DEFAULT_DATASET_DIR, GROUND_TRUTH_FILENAME)):
+    """Runs the real pipeline on the labelled set; opt in with OMR_BENCH_RUN=1."""
+    if not os.environ.get("OMR_BENCH_RUN"):
+        pytest.skip("set OMR_BENCH_RUN=1 to run the labelled benchmark")
+    if not any(Path(DEFAULT_DATASET_DIR).rglob(GROUND_TRUTH_FILENAME)):
         pytest.skip(f"{DEFAULT_DATASET_DIR} has no {GROUND_TRUTH_FILENAME} yet")
     pytest.importorskip("dotmap")
     # Raise OMR_BENCH_MIN_ACCURACY (e.g. 0.98) to make this a hard gate

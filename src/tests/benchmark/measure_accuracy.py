@@ -4,7 +4,8 @@ Accuracy benchmark for labelled OMR photo/scan sets.
 Runs the regular pipeline (src/entry.py) on a dataset folder, reads the Results
 CSVs it writes and compares them with a hand-made ground_truth.json.
 
-ground_truth.json format:
+ground_truth.json format (every ground_truth.json under the dataset dir is used,
+keys are relative to the folder the file is in):
     {"<image path relative to dataset dir>": {
         "device": str,
         "input_type": "mobile" | "scan",
@@ -13,9 +14,18 @@ ground_truth.json format:
         "verified": bool,
         "notes": str}}
 
+A page that is not a readable sheet (black frame, random photo) is written as
+    {"expected_error": true, "labels": {}, ...}
+It is left out of the field accuracy and counted as "correctly rejected" when the
+pipeline puts it in ErrorFiles.csv (or produces no row), otherwise as "falsely
+accepted".
+
+Accuracy is reported twice: "processed" only looks at pages the pipeline produced a
+row for, "end-to-end" also counts pages it failed to read as fully wrong.
+
 Usage:
     python3 -m src.tests.benchmark.measure_accuracy \
-        -i samples/edge_cases/tyt_mobile --min-accuracy 0.98
+        -i samples/edge_cases --min-accuracy 0.98
     python3 -m src.tests.benchmark.measure_accuracy -i <dir> --skip-run \
         --output-dir <existing pipeline output dir>
 
@@ -34,7 +44,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 GROUND_TRUTH_FILENAME = "ground_truth.json"
-DEFAULT_DATASET_DIR = "samples/edge_cases/tyt_mobile"
+DEFAULT_DATASET_DIR = "samples/edge_cases"
 # Score / bookkeeping columns written in front of the template's output columns
 META_COLUMNS = ("file_id", "input_path", "output_path", "score")
 CONFIDENCE_COLUMN_RE = re.compile("conf", re.IGNORECASE)
@@ -42,7 +52,7 @@ UNKNOWN = "unknown"
 
 
 # ---------------------------------------------------------------- loading
-def load_ground_truth(path):
+def _read_ground_truth(path):
     if not os.path.isfile(path):
         raise SystemExit(f"Ground truth file not found: {path}")
     with open(path, encoding="utf-8") as f:
@@ -50,7 +60,30 @@ def load_ground_truth(path):
     for image, entry in ground_truth.items():
         if not isinstance(entry.get("labels"), dict):
             raise ValueError(f"ground truth entry '{image}' has no 'labels' object")
+        if not entry["labels"] and not entry.get("expected_error"):
+            raise ValueError(f"ground truth entry '{image}' has no labels")
     return ground_truth
+
+
+def load_ground_truth(dataset_dir, path=None):
+    """
+    Explicit path: one file whose keys are relative to dataset_dir.
+    Otherwise every ground_truth.json below dataset_dir is merged; the keys of each
+    file are relative to the folder that file lives in. This lets the public scan
+    labels be committed while labels with real phone numbers stay in a git-ignored
+    folder.
+    """
+    if path:
+        return _read_ground_truth(path)
+    files = sorted(Path(dataset_dir).rglob(GROUND_TRUTH_FILENAME))
+    if not files:
+        raise SystemExit(f"No {GROUND_TRUTH_FILENAME} found under {dataset_dir}")
+    merged = {}
+    for file in files:
+        prefix = file.parent.relative_to(dataset_dir)
+        for image, entry in _read_ground_truth(file).items():
+            merged[(prefix / image).as_posix()] = entry
+    return merged
 
 
 def _image_key(input_path, file_id, dataset_dir, known_keys):
@@ -159,15 +192,19 @@ class Group:
     """Counter plus page-level exact match for one slice of the dataset."""
 
     def __init__(self):
-        self.fields = Counter()
-        self.pages = self.exact_pages = 0
+        self.fields = Counter()  # end-to-end: unread pages count as fully wrong
+        self.processed = Counter()  # only pages the pipeline produced a row for
+        self.pages = self.processed_pages = self.exact_pages = 0
 
     def add_page(self, expected_labels, predicted_row):
         self.pages += 1
+        self.processed_pages += predicted_row is not None
         page_ok = True
         for label, expected in expected_labels.items():
             predicted = None if predicted_row is None else predicted_row.get(label)
             self.fields.add(expected, predicted)
+            if predicted_row is not None:
+                self.processed.add(expected, predicted)
             page_ok = page_ok and predicted == expected
         self.exact_pages += page_ok
 
@@ -175,6 +212,9 @@ class Group:
         result = self.fields.summary()
         result.update(
             pages=self.pages,
+            processed_pages=self.processed_pages,
+            processed_fields=self.processed.total,
+            processed_accuracy=self.processed.summary()["accuracy"],
             exact_match_pages=self.exact_pages,
             page_exact_match=_safe_div(self.exact_pages, self.pages),
         )
@@ -224,10 +264,16 @@ def compute_metrics(
     by_verified = {"verified": Group(), "unverified": Group()}
     by_label = defaultdict(Counter)
     unread, matched_rows = [], []
+    expected_errors, falsely_accepted = [], []
 
     for image, entry in sorted(ground_truth.items()):
         labels = entry["labels"]
         row = predictions.get(image)
+        if entry.get("expected_error"):
+            expected_errors.append(image)
+            if row is not None and image not in error_pages:
+                falsely_accepted.append(image)
+            continue
         if row is None:
             unread.append(image)
         else:
@@ -243,10 +289,15 @@ def compute_metrics(
         for label, expected in labels.items():
             by_label[label].add(expected, None if row is None else row.get(label))
 
-    evaluated = set(ground_truth)
+    evaluated = {k for k in ground_truth if k not in expected_errors}
     return {
         "images": len(ground_truth),
         "unread_images": sorted(unread),
+        "rejection": {
+            "expected_error_pages": len(expected_errors),
+            "correctly_rejected": len(expected_errors) - len(falsely_accepted),
+            "falsely_accepted": falsely_accepted,
+        },
         "error_pages": sorted(set(error_pages) & evaluated),
         "multi_marked_pages": sorted(set(multi_marked_pages) & evaluated),
         "overall": overall.summary(),
@@ -265,7 +316,8 @@ def _pct(value):
 
 def _summary_row(name, s):
     return (
-        f"| {name} | {s['pages']} | {s['fields']} | {_pct(s['accuracy'])} "
+        f"| {name} | {s['pages']} | {s['processed_pages']} | {s['fields']} "
+        f"| {_pct(s['processed_accuracy'])} | {_pct(s['accuracy'])} "
         f"| {_pct(s['page_exact_match'])} | {_pct(s['marked']['precision'])} "
         f"| {_pct(s['marked']['recall'])} | {_pct(s['blank']['precision'])} "
         f"| {_pct(s['blank']['recall'])} | {s['overmarked_fields']} |"
@@ -276,9 +328,10 @@ def _table(title, groups):
     lines = [
         f"### {title}",
         "",
-        "| group | pages | fields | accuracy | page exact | marked P | marked R "
+        "| group | pages | processed | fields | accuracy (processed) "
+        "| accuracy (end-to-end) | page exact | marked P | marked R "
         "| blank P | blank R | multi-mark |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     lines += [_summary_row(name, summary) for name, summary in groups.items()]
     return lines + [""]
@@ -314,6 +367,12 @@ def render_markdown(metrics, worst_labels=10):
         f"- error pages (no marker / unreadable): {len(metrics['error_pages'])}",
         f"- images without any prediction: {len(metrics['unread_images'])}",
     ]
+    rejection = metrics["rejection"]
+    if rejection["expected_error_pages"]:
+        lines.append(
+            f"- non-sheet pages correctly rejected: "
+            f"{rejection['correctly_rejected']}/{rejection['expected_error_pages']}"
+        )
     confidence = metrics["low_confidence"]
     if confidence:
         lines.append(
@@ -354,9 +413,7 @@ def measure(
     low_confidence_threshold=0.5,
 ):
     dataset_dir = Path(dataset_dir)
-    ground_truth = load_ground_truth(
-        ground_truth_path or dataset_dir / GROUND_TRUTH_FILENAME
-    )
+    ground_truth = load_ground_truth(dataset_dir, ground_truth_path)
     if verified_only:
         ground_truth = {k: v for k, v in ground_truth.items() if v.get("verified")}
 
