@@ -1,0 +1,135 @@
+import json
+from datetime import date
+
+import pytest
+
+from src.tests.benchmark.review_labels import (
+    _check_out_is_private,
+    diff_fields,
+    draw_overlay,
+    mark_verified,
+    render_diff_markdown,
+)
+
+
+def test_diff_fields_finds_only_wrong_columns():
+    labels = {"q1": "A", "q2": "", "q3": "BD", "q4": "C"}
+    row = {"q1": "A", "q2": "E", "q3": "B", "q4": "C"}
+    assert diff_fields(labels, row) == [
+        {"field": "q2", "expected": "", "read": "E"},
+        {"field": "q3", "expected": "BD", "read": "B"},
+    ]
+    # page the pipeline could not read: every labelled column is reported
+    assert [d["read"] for d in diff_fields(labels, None)] == [None] * 4
+
+
+def test_draw_overlay_colours():
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("dotmap")
+    from src.defaults import CONFIG_DEFAULTS
+    from src.template import Template
+
+    template = Template.from_dict(
+        {
+            "pageDimensions": [200, 100],
+            "bubbleDimensions": [20, 20],
+            "fieldBlocks": {
+                "B": {
+                    "fieldType": "QTYPE_MCQ4",
+                    "origin": [10, 10],
+                    "fieldLabels": ["q1..2"],
+                    "bubblesGap": 30,
+                    "labelsGap": 30,
+                }
+            },
+        },
+        CONFIG_DEFAULTS,
+    )
+    page = np.full((100, 200), 128, dtype=np.uint8)
+    # q1: labelled A, pipeline read B (missed A, false B); q2: labelled blank, read C
+    overlay = draw_overlay(
+        page, template, {"q1": "A", "q2": ""}, {"q1": "B", "q2": "C"}
+    )
+
+    green, red, grey = (0, 170, 0), (0, 0, 230), (128, 128, 128)
+    assert colour_of(overlay, 10, 10) == green  # labelled A (q1)
+    assert colour_of(overlay, 6, 6) == red  # outer box: labelled but missed
+    assert colour_of(overlay, 40, 10) == red  # B (q1) read, not labelled
+    assert colour_of(overlay, 70, 40) == red  # C (q2) read, label says blank
+    assert colour_of(overlay, 100, 10) == grey  # untouched bubble D (q1)
+    # without a pipeline row only the labelled bubbles are drawn
+    only_labels = draw_overlay(page, template, {"q1": "A", "q2": ""}, None)
+    assert colour_of(only_labels, 10, 10) == green
+    assert colour_of(only_labels, 6, 6) == grey
+
+
+def colour_of(image, x, y):
+    return tuple(int(c) for c in image[y, x])
+
+
+def test_mark_verified(tmp_path):
+    scan_file = tmp_path / "scan" / "ground_truth.json"
+    private_file = tmp_path / "phone" / "private" / "ground_truth.json"
+    for file in (scan_file, private_file):
+        file.parent.mkdir(parents=True)
+    entry = {"labeled_by": "visual-agent", "verified": False, "labels": {"q1": "A"}}
+    scan_file.write_text(json.dumps({"a/s1.jpg": dict(entry)}, indent=2) + "\n")
+    private_file.write_text(
+        json.dumps({"m003.jpg": dict(entry), "m007.jpg": dict(entry)}, indent=1)
+    )
+    before = private_file.read_text()
+
+    # unknown id -> nothing is written, not even for the ids that do exist
+    with pytest.raises(SystemExit):
+        mark_verified(tmp_path, ["m003", "m999"], "Ada")
+    with pytest.raises(SystemExit):  # reviewer name is mandatory
+        mark_verified(tmp_path, ["m003"], " ")
+    assert private_file.read_text() == before
+
+    marked = mark_verified(tmp_path, ["m003", "s1"], "Ada", today=date(2026, 5, 24))
+    assert marked == ["m003.jpg", "a/s1.jpg"]
+    verified = json.loads(private_file.read_text())
+    assert verified["m003.jpg"] == {
+        "labeled_by": "human",
+        "verified": True,
+        "verified_by": "Ada",
+        "verified_at": "2026-05-24",
+        "labels": {"q1": "A"},
+    }
+    assert verified["m007.jpg"]["verified"] is False  # untouched
+    assert json.loads(scan_file.read_text())["a/s1.jpg"]["verified_by"] == "Ada"
+    # file layout is preserved (indent / trailing newline)
+    assert scan_file.read_text().startswith('{\n  "a/s1.jpg"')
+    assert not private_file.read_text().endswith("\n")
+
+
+def test_private_pages_only_go_to_private_folders(tmp_path):
+    keys = ["tyt/private/m001.jpg", "scan/s.jpg"]
+    _check_out_is_private(tmp_path / "tyt" / "private" / "review", tmp_path, keys)
+    with pytest.raises(SystemExit):
+        _check_out_is_private(tmp_path / "shared", tmp_path, keys)
+    # public pages may go anywhere
+    _check_out_is_private(tmp_path / "shared", tmp_path, ["scan/s.jpg"])
+
+
+def test_diff_markdown():
+    report = {
+        "m001.jpg": {
+            "status": "diff",
+            "verified": False,
+            "fields": 2,
+            "image": "m001_review.jpg",
+            "diff": [{"field": "q1", "expected": "", "read": "A"}],
+        },
+        "m002.jpg": {
+            "status": "unread",
+            "verified": False,
+            "fields": 2,
+            "image": None,
+            "diff": [],
+        },
+    }
+    markdown = render_diff_markdown(report)
+    assert "| m001.jpg | diff | no | 1/2 | m001_review.jpg |" in markdown
+    assert "| m002.jpg | unread | no | - | - |" in markdown
+    assert "| q1 | - | A |" in markdown

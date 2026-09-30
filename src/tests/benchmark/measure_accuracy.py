@@ -12,7 +12,12 @@ keys are relative to the folder the file is in):
         "labels": {"<field label as in the Results CSV>": "<expected, '' = blank>"},
         "labeled_by": "visual-agent" | "human",
         "verified": bool,
+        "verified_by": str, "verified_at": "YYYY-MM-DD",   (set by review_labels)
         "notes": str}}
+
+A label counts as verified only when "verified" is true AND "labeled_by" is
+"human"; the flags are written by review_labels.py --mark-verified after a person
+checked the page. Everything else is provisional (visual-agent) labelling.
 
 A page that is not a readable sheet (black frame, random photo) is written as
     {"expected_error": true, "labels": {}, ...}
@@ -21,7 +26,10 @@ pipeline puts it in ErrorFiles.csv (or produces no row), otherwise as "falsely
 accepted".
 
 Accuracy is reported twice: "processed" only looks at pages the pipeline produced a
-row for, "end-to-end" also counts pages it failed to read as fully wrong.
+row for, "end-to-end" also counts pages it failed to read as fully wrong. The
+headline has two rows: "verified-only" (human-verified labels) and "all" (verified
+plus unverified). --min-accuracy gates on verified-only; without verified labels
+the gate is "n/a" and does not fail.
 
 Usage:
     python3 -m src.tests.benchmark.measure_accuracy \
@@ -29,7 +37,7 @@ Usage:
     python3 -m src.tests.benchmark.measure_accuracy -i <dir> --skip-run \
         --output-dir <existing pipeline output dir>
 
-Exit codes: 0 ok, 1 accuracy below --min-accuracy, 2 nothing could be evaluated.
+Exit codes: 0 ok, 1 verified accuracy below --min-accuracy, 2 nothing evaluated.
 """
 
 import argparse
@@ -49,6 +57,11 @@ DEFAULT_DATASET_DIR = "samples/edge_cases"
 META_COLUMNS = ("file_id", "input_path", "output_path", "score")
 CONFIDENCE_COLUMN_RE = re.compile("conf", re.IGNORECASE)
 UNKNOWN = "unknown"
+NO_VERIFIED = "n/a – no human-verified labels"
+
+
+def is_verified(entry):
+    return entry.get("verified") is True and entry.get("labeled_by") == "human"
 
 
 # ---------------------------------------------------------------- loading
@@ -282,7 +295,7 @@ def compute_metrics(
             overall,
             by_device[entry.get("device") or UNKNOWN],
             by_input_type[entry.get("input_type") or UNKNOWN],
-            by_verified["verified" if entry.get("verified") else "unverified"],
+            by_verified["verified" if is_verified(entry) else "unverified"],
         )
         for group in slices:
             group.add_page(labels, row)
@@ -301,6 +314,9 @@ def compute_metrics(
         "error_pages": sorted(set(error_pages) & evaluated),
         "multi_marked_pages": sorted(set(multi_marked_pages) & evaluated),
         "overall": overall.summary(),
+        "verified_only": (
+            by_verified["verified"].summary() if by_verified["verified"].pages else None
+        ),
         "by_device": {k: v.summary() for k, v in sorted(by_device.items())},
         "by_input_type": {k: v.summary() for k, v in sorted(by_input_type.items())},
         "by_verified": {k: v.summary() for k, v in by_verified.items() if v.pages},
@@ -333,13 +349,24 @@ def _table(title, groups):
         "| blank P | blank R | multi-mark |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
-    lines += [_summary_row(name, summary) for name, summary in groups.items()]
+    for name, summary in groups.items():
+        if summary is None:
+            lines.append(f"| {name} | {NO_VERIFIED} |" + " |" * 10)
+        else:
+            lines.append(_summary_row(name, summary))
     return lines + [""]
 
 
 def render_markdown(metrics, worst_labels=10):
     lines = ["# OMR accuracy benchmark", ""]
-    lines += _table("Overall", {"all": metrics["overall"]})
+    verified = metrics.get("verified_only")
+    lines += _table(
+        "Overall",
+        {
+            "verified-only": verified,
+            "all (incl. unverified)": metrics["overall"],
+        },
+    )
     lines += _table("By device", metrics["by_device"])
     lines += _table("By input type", metrics["by_input_type"])
     lines += _table("By label verification", metrics["by_verified"])
@@ -415,7 +442,7 @@ def measure(
     dataset_dir = Path(dataset_dir)
     ground_truth = load_ground_truth(dataset_dir, ground_truth_path)
     if verified_only:
-        ground_truth = {k: v for k, v in ground_truth.items() if v.get("verified")}
+        ground_truth = {k: v for k, v in ground_truth.items() if is_verified(v)}
 
     if output_dir is None:
         output_dir = tempfile.mkdtemp(prefix="omr_benchmark_")
@@ -454,7 +481,12 @@ def parse_args(argv=None):
     parser.add_argument(
         "--verified-only", action="store_true", help="drop unverified labels entirely"
     )
-    parser.add_argument("--min-accuracy", type=float, default=None)
+    parser.add_argument(
+        "--min-accuracy",
+        type=float,
+        default=None,
+        help="gate on the verified-only accuracy (skipped if nothing is verified)",
+    )
     parser.add_argument("--low-confidence-threshold", type=float, default=0.5)
     parser.add_argument("--report-json", help="default: <outputDir>/accuracy.json")
     parser.add_argument("--report-md", help="default: <outputDir>/accuracy.md")
@@ -483,13 +515,20 @@ def main(argv=None):
     print(markdown)
     print(f"Reports: {json_path}, {md_path}")
 
-    accuracy = metrics["overall"]["accuracy"]
-    if accuracy is None:
+    if metrics["overall"]["accuracy"] is None:
         print("Nothing to evaluate: no labelled fields.", file=sys.stderr)
         return 2
-    if args.min_accuracy is not None and accuracy < args.min_accuracy:
+    if args.min_accuracy is None:
+        return 0
+    verified = metrics["verified_only"]
+    if verified is None:
+        print(f"--min-accuracy gate skipped: {NO_VERIFIED}", file=sys.stderr)
+        return 0
+    accuracy = verified["accuracy"]
+    if accuracy < args.min_accuracy:
         print(
-            f"FAIL: accuracy {accuracy:.4f} < required {args.min_accuracy:.4f}",
+            f"FAIL: verified accuracy {accuracy:.4f} < required "
+            f"{args.min_accuracy:.4f}",
             file=sys.stderr,
         )
         return 1

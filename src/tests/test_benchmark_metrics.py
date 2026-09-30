@@ -20,6 +20,7 @@ GROUND_TRUTH = {
         "device": "phone_a",
         "input_type": "mobile",
         "verified": True,
+        "labeled_by": "human",
         "labels": {"q1": "A", "q2": "", "q3": "C", "q4": "D"},
     },
     "phone_b/2.jpg": {
@@ -85,6 +86,13 @@ def test_compute_metrics_synthetic():
     assert overall["processed_accuracy"] == pytest.approx(5 / 8, abs=1e-4)
     assert metrics["rejection"]["expected_error_pages"] == 0
 
+    # headline: verified-only next to all
+    assert metrics["verified_only"]["pages"] == 1
+    assert metrics["verified_only"]["accuracy"] == 1.0
+    markdown = render_markdown(metrics)
+    assert "| verified-only | 1 |" in markdown
+    assert "| all (incl. unverified) | 3 |" in markdown
+
 
 def test_expected_error_pages():
     ground_truth = {
@@ -134,6 +142,7 @@ def test_load_predictions_and_cli_gate(tmp_path, capsys):
             "device": "dev",
             "input_type": "mobile",
             "verified": True,
+            "labeled_by": "human",
             "labels": {"q1": "A", "q2": ""},
         }
     }
@@ -154,6 +163,33 @@ def test_load_predictions_and_cli_gate(tmp_path, capsys):
     assert main(base + ["--min-accuracy", "0.5"]) == 0
     assert (output_dir / "accuracy.json").exists()
     assert "OMR accuracy benchmark" in capsys.readouterr().out
+
+
+def test_verified_gate(tmp_path, capsys):
+    """--min-accuracy only looks at human-verified labels; none -> n/a, exit 0."""
+    dataset_dir = tmp_path / "dataset"
+    dataset_dir.mkdir()
+    entry = {"input_type": "mobile", "labels": {"q1": "A", "q2": ""}}
+    ground_truth = {
+        "dev/1.jpg": {**entry, "labeled_by": "visual-agent", "verified": False},
+        # a flag without a human behind it does not count
+        "dev/2.jpg": {**entry, "labeled_by": "visual-agent", "verified": True},
+    }
+    path = dataset_dir / GROUND_TRUTH_FILENAME
+    path.write_text(json.dumps(ground_truth))
+    output_dir = tmp_path / "out"
+    _write_outputs(output_dir, dataset_dir, {"dev/1.jpg": ("B", "B")})
+
+    base = ["-i", str(dataset_dir), "-o", str(output_dir), "--skip-run"]
+    assert main(base + ["--min-accuracy", "0.98"]) == 0  # all wrong, but unverified
+    captured = capsys.readouterr()
+    assert "no human-verified labels" in captured.out
+    assert "gate skipped" in captured.err
+
+    ground_truth["dev/1.jpg"].update(labeled_by="human", verified=True)
+    path.write_text(json.dumps(ground_truth))
+    assert main(base + ["--min-accuracy", "0.98"]) == 1
+    assert "verified accuracy" in capsys.readouterr().err
 
 
 def test_dataset_run():
