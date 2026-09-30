@@ -3,7 +3,7 @@ Manual-review flags for OMR results.
 
 Post-processing done purely on the adapter output, so the adapter stays
 untouched. Low-confidence flags are only produced when the result carries
-``confidence`` (sheet level) and/or ``field_confidence`` (field level), so the
+``confidence`` (sheet level, 0..1, higher is better) and/or ``field_confidence`` (field level), so the
 core can start emitting them later without any change here.
 
 Added to every result:
@@ -11,6 +11,7 @@ Added to every result:
         needs_review: bool,
         reasons: [str],              # multi_marked | incomplete_field
                                      # | low_confidence | processing_error
+                                     # (+ marker_not_found | invalid_image)
         threshold: float,
         confidence: float | None,    # sheet level, when available
         fields: {field: {value, flag, flags, confidence}},
@@ -29,6 +30,17 @@ FLAG_OK = "ok"
 FLAG_MULTI = "multi_marked"
 FLAG_EMPTY = "empty"
 FLAG_LOW = "low_confidence"
+
+# The adapter only reports failures as fixed English text; map the known ones to a
+# code + safe message. Everything else stays generic so exception text (which can
+# carry file paths) never reaches the client.
+# ponytail: prefix matching on adapter text; lasting fix is the adapter returning
+# ``error_code`` itself (wave 2).
+_ADAPTER_ERRORS = (
+    ("Preprocessing failed", "marker_not_found", "Corner markers not found in image"),
+    ("Failed to decode image", "invalid_image", "Image could not be decoded"),
+)
+_KNOWN_CODES = {code for _, code, _ in _ADAPTER_ERRORS}
 
 # Most severe first; decides the single ``flag`` reported per field
 _FLAG_PRIORITY = (FLAG_MULTI, FLAG_LOW, FLAG_EMPTY)
@@ -82,7 +94,7 @@ def _field_review(field, value, raw, columns, field_conf, threshold):
 def build_review(result, groups=None, threshold=None):
     """Build the ``review`` block for one result dict"""
     threshold = (
-        env_float("OMR_REVIEW_THRESHOLD", DEFAULT_REVIEW_THRESHOLD)
+        env_float("OMR_REVIEW_THRESHOLD", DEFAULT_REVIEW_THRESHOLD, 0, 1)
         if threshold is None
         else threshold
     )
@@ -97,6 +109,9 @@ def build_review(result, groups=None, threshold=None):
     if result.get("status") != "success":
         review["needs_review"] = True
         review["reasons"] = ["processing_error"]
+        code = result.get("error_code")
+        if code in _KNOWN_CODES:
+            review["reasons"].append(code)
         return review
 
     groups = groups or {}
@@ -156,10 +171,16 @@ def annotate_review(result, template_data=None, threshold=None):
 
 def _annotate_one(item, groups, threshold):
     if item.get("status") == "error":
-        item.setdefault("error_code", "processing_failed")
+        raw_message = str(item.get("message") or "")
+        code, message = "processing_failed", "Image could not be processed"
+        for prefix, known_code, known_message in _ADAPTER_ERRORS:
+            if raw_message.startswith(prefix):
+                code, message = known_code, known_message
+                break
+        item.setdefault("error_code", code)
         # Adapter messages can carry OpenCV build paths; log them, don't echo them
         LOGGER.warning(
-            "Processing failed for %s: %s", item.get("file_name"), item.get("message")
+            "Processing failed for %s: %s", item.get("file_name"), raw_message
         )
-        item["message"] = "Image could not be processed"
+        item["message"] = message
     item["review"] = build_review(item, groups, threshold)

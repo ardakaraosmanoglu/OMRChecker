@@ -518,7 +518,7 @@ def test_real_sample_end_to_end_has_review(client):
         assert set(body["review"]) >= {"needs_review", "reasons", "fields"}
         assert set(body["review"]["fields"]) == set(body["response"])
     else:  # pipeline-level failure still gets the uniform error shape
-        assert body["review"]["reasons"] == ["processing_error"]
+        assert body["review"]["reasons"][0] == "processing_error"
 
 
 # --- QA security pass: upload ----------------------------------------------
@@ -664,13 +664,19 @@ def test_missing_template_without_default_is_400(client, monkeypatch, tmp_path):
     _assert_error(response, 400, "missing_template")
 
 
-def test_temp_uploads_folder_stays_clean(client, echo_names):
-    folder = Path(client.application.config["UPLOAD_FOLDER"])
-    before = sorted(p.name for p in folder.iterdir())
+def test_uploads_leave_nothing_on_disk(client, echo_names):
+    """Uploads stay in memory; no file may appear anywhere below api/"""
+
+    def tree():
+        return sorted(
+            str(p) for p in Path("api").rglob("*") if "__pycache__" not in p.parts
+        )
+
+    before = tree()
     _post(client, {"image": _image()})  # success
     _post(client, {"image": _image(b"junk", "x.jpg")})  # 400
     _post(client, {"image": _image(), "template": "{bad"})  # 400
-    assert sorted(p.name for p in folder.iterdir()) == before
+    assert tree() == before
 
 
 def test_pixel_bomb_is_400_not_500(client):
@@ -874,13 +880,25 @@ def test_every_error_status_has_uniform_body(make_client):
         assert body["status"] == "error"
 
 
-def test_value_error_from_pipeline_is_generic_400(client, monkeypatch):
+def test_decode_error_from_pipeline_is_generic_400(client, monkeypatch):
     def boom(**kwargs):
-        raise ValueError("internal detail /srv/secret")
+        raise json.JSONDecodeError("internal detail /srv/secret", "x", 0)
 
     monkeypatch.setattr("api.routes.process_omr_image", boom)
     body = _assert_error(_post(client, {"image": _image()}), 400, "invalid_request")
     assert "secret" not in json.dumps(body)
+
+
+def test_plain_value_error_is_a_500_and_logged(client, monkeypatch, caplog):
+    def boom(**kwargs):
+        raise ValueError("internal detail /srv/secret")
+
+    monkeypatch.setattr("api.routes.process_omr_image", boom)
+    with caplog.at_level(logging.ERROR):
+        response = _post(client, {"image": _image()})
+    body = _assert_error(response, 500, "internal_error")
+    assert "secret" not in json.dumps(body)
+    assert any(r.exc_info for r in caplog.records)
 
 
 def test_unexpected_error_leaks_nothing_but_is_logged(client, monkeypatch, caplog):
@@ -964,3 +982,67 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+# --- Faz 4 review fixes ------------------------------------------------------
+
+
+def test_unique_names_never_collide():
+    from api.utils import unique_names
+
+    names = unique_names(["a.png", "a.png", "a_1.png", "a.png", "noext", "noext"])
+    assert len(set(names)) == len(names)
+    assert names[:2] == ["a.png", "a_1.png"]
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-0.1", "1.5"])
+def test_review_threshold_out_of_range_falls_back(monkeypatch, value):
+    from api.review import build_review
+
+    monkeypatch.setenv("OMR_REVIEW_THRESHOLD", value)
+    assert build_review(_success({"q1": "A"}))["threshold"] == 0.5
+
+
+@pytest.mark.parametrize(
+    "message, code",
+    [
+        ("Preprocessing failed - markers not found in image", "marker_not_found"),
+        ("Failed to decode image", "invalid_image"),
+        ("cv2.error: /opt/build/secret/path.cpp", "processing_failed"),
+    ],
+)
+def test_adapter_failures_get_safe_error_codes(message, code):
+    from api.review import annotate_review
+
+    result = annotate_review({"status": "error", "message": message})
+    assert result["error_code"] == code
+    assert (
+        "secret" not in result["message"] and "Preprocessing" not in result["message"]
+    )
+    assert result["review"]["reasons"][0] == "processing_error"
+    assert result["review"]["reasons"][1:] == (
+        [] if code == "processing_failed" else [code]
+    )
+
+
+def test_cors_origins_are_normalised_and_regex_entries_dropped(monkeypatch):
+    from api.app import _cors_origins
+
+    monkeypatch.setenv(
+        "OMR_CORS_ORIGINS",
+        " https://a.example/ ,, https://*.b.example, https://c.example$ ,*",
+    )
+    assert _cors_origins() == ["https://a.example", "*"]
+
+
+def test_invalid_template_reports_schema_paths(client, capsys):
+    response = _post(client, {"image": _image(), "template": '{"pageDimensions": 1}'})
+    body = _assert_error(response, 400, "invalid_template")
+    assert any(d.startswith("pageDimensions: ") for d in body["details"])
+    assert "api_template_validation" not in json.dumps(body)
+
+
+def test_web_ui_keeps_review_queue_out_of_local_storage():
+    html = Path("web/index.html").read_text(encoding="utf-8")
+    assert "localStorage" not in html  # student ids: must not outlive the tab
+    assert "text.length > 1 &&" in html

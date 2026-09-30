@@ -13,7 +13,6 @@ from api.review import annotate_review
 from api.utils import (
     DEFAULT_MAX_IMAGES,
     ApiError,
-    cleanup_temp_files,
     create_csv_response,
     env_int,
     load_json_bytes,
@@ -52,30 +51,26 @@ def process_omr():
         - Optional: CSV download
     """
     start_time = time.time()
-    temp_files = []
 
-    try:
-        if request.content_type and "multipart/form-data" in request.content_type:
-            result = _process_file_upload(temp_files)
-        elif request.is_json:
-            result = _process_directory_path()
-        else:
-            raise ApiError(
-                400,
-                "invalid_request_format",
-                "Invalid request format. Use multipart/form-data for file uploads "
-                "or JSON for directory path.",
-            )
+    # Uploads are only held in memory, so there is no temp file to clean up
+    if request.content_type and "multipart/form-data" in request.content_type:
+        result = _process_file_upload()
+    elif request.is_json:
+        result = _process_directory_path()
+    else:
+        raise ApiError(
+            400,
+            "invalid_request_format",
+            "Invalid request format. Use multipart/form-data for file uploads "
+            "or JSON for directory path.",
+        )
 
-        result["processing_time"] = round(time.time() - start_time, 2)
+    result["processing_time"] = round(time.time() - start_time, 2)
 
-        if request.args.get("format") == "csv" or request.form.get("format") == "csv":
-            return create_csv_response(result)
+    if request.args.get("format") == "csv" or request.form.get("format") == "csv":
+        return create_csv_response(result)
 
-        return jsonify(result), 200
-
-    finally:
-        cleanup_temp_files(temp_files)
+    return jsonify(result), 200
 
 
 def _read_json_part(files_key, form_key, default_name, what, required):
@@ -97,7 +92,7 @@ def _read_json_part(files_key, form_key, default_name, what, required):
     return None
 
 
-def _process_file_upload(temp_files):
+def _process_file_upload():
     """Handle file upload processing"""
     image_files = request.files.getlist("image")
     if not image_files:

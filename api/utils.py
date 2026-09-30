@@ -4,6 +4,8 @@ Utility functions for Flask API
 
 import base64
 import json
+import logging
+import math
 import os
 from io import BytesIO, StringIO
 
@@ -13,6 +15,8 @@ import pandas as pd
 from flask import send_file
 from werkzeug.utils import secure_filename
 
+LOGGER = logging.getLogger(__name__)
+MAX_SCHEMA_ERRORS = 20
 ALLOWED_IMAGE_EXTENSIONS = {"png", "jpg", "jpeg"}
 ALLOWED_JSON_EXTENSIONS = {"json"}
 
@@ -34,39 +38,6 @@ def allowed_file(filename, extensions=None):
     return "." in filename and filename.rsplit(".", 1)[1].lower() in extensions
 
 
-def save_uploaded_file(file, upload_folder):
-    """
-    Save uploaded file to temporary location
-
-    Args:
-        file: FileStorage object from request.files
-        upload_folder: Directory to save file
-
-    Returns:
-        Path to saved file
-    """
-    filename = secure_filename(file.filename)
-    filepath = os.path.join(upload_folder, filename)
-    file.save(filepath)
-    return filepath
-
-
-def cleanup_temp_files(temp_files):
-    """
-    Clean up temporary files
-
-    Args:
-        temp_files: List of file paths to delete
-    """
-    for filepath in temp_files:
-        try:
-            if isinstance(filepath, str) and os.path.exists(filepath):
-                os.remove(filepath)
-        except Exception:
-            # Silent fail for cleanup
-            pass
-
-
 def validate_template_json(template_data, return_details=False):
     """
     Validate template JSON structure
@@ -81,8 +52,8 @@ def validate_template_json(template_data, return_details=False):
     from copy import deepcopy
 
     from src.defaults import TEMPLATE_DEFAULTS
+    from src.schemas import SCHEMA_VALIDATORS
     from src.utils.parsing import OVERRIDE_MERGER
-    from src.utils.validations import validate_template_json as core_validate
 
     errors = []
     warnings = []
@@ -90,12 +61,18 @@ def validate_template_json(template_data, return_details=False):
     if not isinstance(template_data, dict):
         errors.append("Template must be a JSON object")
     else:
-        try:
-            # Same flow as the CLI: user template is merged over the defaults first
-            merged = OVERRIDE_MERGER.merge(deepcopy(TEMPLATE_DEFAULTS), template_data)
-            core_validate(merged, "api_template_validation")
-        except Exception as e:
-            errors.append(str(e))
+        # Same flow as the CLI: user template is merged over the defaults first
+        merged = OVERRIDE_MERGER.merge(deepcopy(TEMPLATE_DEFAULTS), template_data)
+        schema_errors = sorted(
+            SCHEMA_VALIDATORS["template"].iter_errors(merged),
+            key=lambda e: list(map(str, e.path)),
+        )
+        if schema_errors:
+            # Same schema as the CLI, but as "path: message" instead of a console table
+            errors.extend(
+                f"{'.'.join(map(str, e.path)) or 'template'}: {e.message}"
+                for e in schema_errors[:MAX_SCHEMA_ERRORS]
+            )
 
             # Additional checks
             if "pageDimensions" not in template_data:
@@ -346,12 +323,17 @@ def env_int(name, default):
     return value if value > 0 else default
 
 
-def env_float(name, default):
-    """Read a float from the environment, falling back on bad values"""
+def env_float(name, default, low=None, high=None):
+    """Read a finite float (optionally within low..high) from the environment"""
     try:
-        return float(os.environ.get(name, default))
+        value = float(os.environ.get(name, default))
     except (TypeError, ValueError):
         return default
+    in_range = (low is None or value >= low) and (high is None or value <= high)
+    if not math.isfinite(value) or not in_range:
+        LOGGER.warning("Ignoring %s=%r: out of range, using %s", name, value, default)
+        return default
+    return value
 
 
 def parse_bool(value, name, default=False):
@@ -447,15 +429,16 @@ def read_image_upload(file_storage, what="image"):
 
 def unique_names(names):
     """Make file names unique so review queue entries stay unambiguous"""
-    seen = {}
+    used = set()
     result = []
     for name in names:
-        count = seen.get(name, 0)
-        seen[name] = count + 1
-        if count:
+        candidate, count = name, 0
+        while candidate in used:  # also avoids clashing with an earlier "a_1.png"
+            count += 1
             stem, dot, ext = name.rpartition(".")
-            name = f"{stem}_{count}.{ext}" if dot else f"{name}_{count}"
-        result.append(name)
+            candidate = f"{stem}_{count}.{ext}" if dot else f"{name}_{count}"
+        used.add(candidate)
+        result.append(candidate)
     return result
 
 

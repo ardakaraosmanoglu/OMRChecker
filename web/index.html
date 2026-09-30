@@ -492,7 +492,8 @@
             font-size: 0.75em; padding: 2px 8px; border-radius: 10px; background: #ecf0f1;
             color: #2c3e50;
         }
-        .rv-tag.multi_marked, .rv-tag.processing_error { background: #fdecea; color: #c0392b; }
+        .rv-tag.multi_marked, .rv-tag.processing_error,
+        .rv-tag.marker_not_found, .rv-tag.invalid_image { background: #fdecea; color: #c0392b; }
         .rv-tag.empty, .rv-tag.incomplete_field { background: #fff3cd; color: #8a6d3b; }
         .rv-tag.low_confidence { background: #e8eaf6; color: #3949ab; }
         .rv-tag.ok { background: #e8f5e9; color: #2e7d32; }
@@ -1027,7 +1028,7 @@
                     </div>
                     <div class="metadata-item">
                         <div class="metadata-label">Görüntü Boyutları</div>
-                        <div class="metadata-value">${meta.image_dimensions ? meta.image_dimensions.join(' × ') : 'N/A'}</div>
+                        <div class="metadata-value">${meta.image_dimensions ? esc(meta.image_dimensions.join(' × ')) : 'N/A'}</div>
                     </div>
                     <div class="metadata-item">
                         <div class="metadata-label">Çoklu İşaretleme (Çalıştırma 1)</div>
@@ -1090,7 +1091,7 @@
                         </div>
                         <div class="metadata-item">
                             <div class="metadata-label">API İşlem Süresi</div>
-                            <div class="metadata-value">${result.processing_time || 'N/A'}s</div>
+                            <div class="metadata-value">${esc(result.processing_time || 'N/A')}s</div>
                         </div>
                         <div class="metadata-item">
                             <div class="metadata-label">Çoklu İşaretleme</div>
@@ -1191,6 +1192,8 @@
                 low_confidence: 'Düşük güven',
                 incomplete_field: 'Eksik alan',
                 processing_error: 'İşlem hatası',
+                marker_not_found: 'Köşe işaretleri fotoğrafta tam görünmeli',
+                invalid_image: 'Görüntü okunamadı',
                 ok: 'Tamam'
             };
             const $ = id => document.getElementById(id);
@@ -1213,7 +1216,8 @@
             // Null-prototype maps: field names like "toString" must not hit Object.prototype
             function dict() { return Object.create(null); }
 
-            // localStorage is editable by anyone: rebuild every item, drop what is malformed
+            // Session storage (not local): sheets carry student ids, so they must die with
+            // the tab. It is still editable by anyone: rebuild every item, drop malformed
             function restore(raw) {
                 const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
                 if (!isObj(raw) || !isObj(raw.fields)) return null;
@@ -1244,7 +1248,7 @@
 
             function load() {
                 try {
-                    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+                    const parsed = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || '[]');
                     return Array.isArray(parsed) ? parsed.map(restore).filter(Boolean) : [];
                 } catch (e) {
                     return [];
@@ -1253,7 +1257,7 @@
 
             function save() {
                 try {
-                    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+                    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(items));
                 } catch (e) { /* storage full/blocked: keep working in memory */ }
             }
 
@@ -1293,8 +1297,13 @@
                     const at = items.findIndex(x => x.file_name === item.file_name);
                     if (at >= 0) {
                         // same sheet processed again: keep the work already done
-                        for (const k of Object.keys(items[at].corrections)) {
-                            if (k in item.fields) item.corrections[k] = items[at].corrections[k];
+                        // (only when the read value is unchanged: phone photos often reuse
+                        // a file name for a different paper)
+                        const old = items[at];
+                        for (const k of Object.keys(old.corrections)) {
+                            if (k in item.fields && old.fields[k] && old.fields[k].value === item.fields[k].value) {
+                                item.corrections[k] = old.corrections[k];
+                            }
                         }
                         items.splice(at, 1);
                     }
@@ -1451,7 +1460,7 @@
 
             function csvCell(value) {
                 let text = String(value ?? '');
-                if (/^[=+\-@\t\r]/.test(text)) text = "'" + text; // spreadsheet formula injection
+                if (text.length > 1 && /^[=+\-@\t\r]/.test(text)) text = "'" + text; // spreadsheet formula injection
                 return /[",\n\r;]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
             }
 

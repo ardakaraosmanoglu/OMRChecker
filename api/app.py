@@ -11,6 +11,8 @@ Environment settings:
     OMR_DEBUG             "1" enables Flask debug mode for `python -m api.app`
 """
 
+import json
+import logging
 import os
 import sys
 
@@ -37,10 +39,28 @@ HTTP_ERROR_CODES = {
 }
 
 
+# flask-cors treats an origin containing any of these as a regex matched only at
+# the start, so "https://*.x.com" would also admit "https://a.x.com.evil.com"
+_REGEX_CHARS = set("*?[($^")
+
+
 def _cors_origins():
     """Origins from OMR_CORS_ORIGINS; empty list means same-origin only"""
     raw = os.environ.get("OMR_CORS_ORIGINS", "")
-    return [origin.strip() for origin in raw.split(",") if origin.strip()]
+    origins = []
+    for item in raw.split(","):
+        origin = item.strip().rstrip("/")  # browsers send Origin without a slash
+        if not origin:
+            continue
+        if origin != "*" and _REGEX_CHARS & set(origin):
+            logging.getLogger(__name__).warning(
+                "Ignoring OMR_CORS_ORIGINS entry %r: wildcards are only allowed "
+                "as a lone '*'",
+                origin,
+            )
+            continue
+        origins.append(origin)
+    return origins
 
 
 def create_app(config=None):
@@ -57,9 +77,6 @@ def create_app(config=None):
 
     # Default configuration
     app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50MB max file size
-    app.config["UPLOAD_FOLDER"] = os.path.join(
-        os.path.dirname(__file__), "temp_uploads"
-    )
     app.config["JSON_SORT_KEYS"] = False
 
     # Apply custom config if provided
@@ -70,9 +87,6 @@ def create_app(config=None):
     origins = _cors_origins()
     if origins:
         CORS(app, resources={r"/api/*": {"origins": origins}})
-
-    # Create upload folder if it doesn't exist
-    os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
 
     # Register blueprints
     app.register_blueprint(api_blueprint, url_prefix="/api")
@@ -130,9 +144,11 @@ def _register_error_handlers(app):
         error_code = HTTP_ERROR_CODES.get(code, f"http_{code}")
         return jsonify(error_body(error_code, message)), code
 
-    @app.errorhandler(ValueError)
-    def handle_value_error(error):
-        # Covers JSONDecodeError/UnicodeDecodeError that slipped past explicit checks
+    @app.errorhandler(json.JSONDecodeError)
+    @app.errorhandler(UnicodeDecodeError)
+    def handle_decode_error(error):
+        # Malformed client input that slipped past the explicit checks; any other
+        # ValueError is a server bug and falls through to the 500 handler
         app.logger.warning("Rejected request: %s", error)
         return jsonify(error_body("invalid_request", "Invalid request data")), 400
 
