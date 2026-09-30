@@ -1001,22 +1001,12 @@ def test_blank_sheet_reports_marker_not_found_from_the_real_pipeline(client):
     assert "Preprocessing" not in body["message"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="QA: MAX_SCHEMA_ERRORS caps only schema errors; the per-block extra "
-    "checks still add one entry per block (82 entries for 60 blocks)",
-)
 def test_invalid_template_details_do_not_bypass_error_cap(client):
     blocks = {f"b{i}": {"fieldType": 5} for i in range(60)}
     response = client.post("/api/omr/validate-template", json={"fieldBlocks": blocks})
     assert len(response.get_json()["errors"]) <= 30
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="QA: template pageDimensions has no upper bound; one 600KB request "
-    "with [20000, 20000] makes the pipeline allocate ~1.8GB (memory DoS)",
-)
 def test_huge_page_dimensions_are_rejected(client):
     template = json.loads(Path("samples/sample1/template.json").read_text())
     template["pageDimensions"] = [20000, 20000]
@@ -1024,10 +1014,6 @@ def test_huge_page_dimensions_are_rejected(client):
     assert response.get_json()["valid"] is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="QA: a bracketed IPv6 origin is dropped as if it were a regex",
-)
 def test_cors_ipv6_literal_origin_is_kept():
     from api.app import _cors_origins
 
@@ -1036,6 +1022,22 @@ def test_cors_ipv6_literal_origin_is_kept():
         assert _cors_origins() == ["http://[::1]:3000"]
     finally:
         del os.environ["OMR_CORS_ORIGINS"]
+
+
+def test_page_dimensions_limit_follows_pixel_env(client, monkeypatch):
+    template = json.loads(Path("samples/sample1/template.json").read_text())
+    assert client.post("/api/omr/validate-template", json=template).get_json()["valid"]
+    monkeypatch.setenv("OMR_MAX_IMAGE_PIXELS", "1000")
+    body = client.post("/api/omr/validate-template", json=template).get_json()
+    assert body["valid"] is False
+    assert any(e.startswith("pageDimensions: ") for e in body["errors"])
+
+
+def test_huge_page_dimensions_are_400_on_process(client):
+    template = json.loads(Path("samples/sample1/template.json").read_text())
+    template["pageDimensions"] = [20000, 20000]
+    response = _post(client, {"image": _image(), "template": json.dumps(template)})
+    _assert_error(response, 400, "invalid_template")
 
 
 def main():
@@ -1138,5 +1140,7 @@ def test_invalid_template_reports_schema_paths(client, capsys):
 
 def test_web_ui_keeps_review_queue_out_of_local_storage():
     html = Path("web/index.html").read_text(encoding="utf-8")
-    assert "localStorage" not in html  # student ids: must not outlive the tab
+    # student ids: must not outlive the tab; localStorage only to purge the old copy
+    assert html.count("localStorage") == 1
+    assert "localStorage.removeItem(STORAGE_KEY)" in html
     assert "text.length > 1 &&" in html

@@ -227,7 +227,7 @@ and a generic message; the detail is only written to the server log.
 | Variable | Default | Effect |
 |----------|---------|--------|
 | `OMR_MAX_IMAGES` | `100` | Max images per request (413 above it) |
-| `OMR_MAX_IMAGE_PIXELS` | `50000000` | Max width x height per uploaded image (400 above it) |
+| `OMR_MAX_IMAGE_PIXELS` | `50000000` | Max width x height per uploaded image, and max template `pageDimensions` area (400 `invalid_image` / `invalid_template` above it) |
 | `OMR_ALLOWED_DIR` | unset | Directory mode is disabled (403) unless set; requests must resolve inside it |
 | `OMR_CORS_ORIGINS` | unset | Comma separated allowed origins; same-origin only when unset |
 | `OMR_REVIEW_THRESHOLD` | `0.5` | Confidence below this flags a sheet for manual review |

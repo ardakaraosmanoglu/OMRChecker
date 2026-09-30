@@ -38,6 +38,19 @@ def allowed_file(filename, extensions=None):
     return "." in filename and filename.rsplit(".", 1)[1].lower() in extensions
 
 
+def _page_pixels(dimensions):
+    """Width x height of a [w, h] pageDimensions, 0 when it is not two numbers"""
+    if (
+        isinstance(dimensions, list)
+        and len(dimensions) == 2
+        and all(
+            isinstance(d, (int, float)) and not isinstance(d, bool) for d in dimensions
+        )
+    ):
+        return max(dimensions[0], 0) * max(dimensions[1], 0)
+    return 0
+
+
 def validate_template_json(template_data, return_details=False):
     """
     Validate template JSON structure
@@ -105,6 +118,18 @@ def validate_template_json(template_data, return_details=False):
 
                 if "fieldLabels" not in block_config:
                     warnings.append(f"Block '{block_name}' missing 'fieldLabels'")
+
+        # Per-block checks add entries too: cap the whole list, not just the schema part
+        del errors[MAX_SCHEMA_ERRORS:], warnings[MAX_SCHEMA_ERRORS:]
+
+        # The pipeline resizes the page to pageDimensions, so this sizes its buffers
+        page_pixels = _page_pixels(template_data.get("pageDimensions"))
+        limit = env_int("OMR_MAX_IMAGE_PIXELS", DEFAULT_MAX_IMAGE_PIXELS)
+        if page_pixels > limit:
+            errors.append(
+                f"pageDimensions: {template_data['pageDimensions']} is too large; "
+                f"maximum is {limit} pixels"
+            )
 
     if isinstance(template_data, dict):
         for processor in template_data.get("preProcessors") or []:

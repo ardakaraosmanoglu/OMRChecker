@@ -44,6 +44,14 @@ HTTP_ERROR_CODES = {
 _REGEX_CHARS = set("*?[($^")
 
 
+def _strip_ipv6_host(origin):
+    """Drop a bracketed IPv6 literal host ("http://[::1]:3000") before the regex scan"""
+    scheme, sep, rest = origin.partition("://")
+    if sep and rest.startswith("[") and "]" in rest:
+        return scheme + sep + rest.split("]", 1)[1]
+    return origin
+
+
 def _cors_origins():
     """Origins from OMR_CORS_ORIGINS; empty list means same-origin only"""
     raw = os.environ.get("OMR_CORS_ORIGINS", "")
@@ -52,7 +60,7 @@ def _cors_origins():
         origin = item.strip().rstrip("/")  # browsers send Origin without a slash
         if not origin:
             continue
-        if origin != "*" and _REGEX_CHARS & set(origin):
+        if origin != "*" and _REGEX_CHARS & set(_strip_ipv6_host(origin)):
             logging.getLogger(__name__).warning(
                 "Ignoring OMR_CORS_ORIGINS entry %r: wildcards are only allowed "
                 "as a lone '*'",
