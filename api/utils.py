@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import os
+import re
 from io import BytesIO, StringIO
 
 import cv2
@@ -49,6 +50,32 @@ def _page_pixels(dimensions):
     ):
         return max(dimensions[0], 0) * max(dimensions[1], 0)
     return 0
+
+
+def _count_fields(field_labels, limit):
+    """Number of labels in a fieldLabels list, counted without expanding ranges
+
+    Returns limit + 1 as soon as the total passes limit, so a label like
+    "q1..100000000" is never turned into a list.
+    """
+    from src.schemas.constants import FIELD_STRING_REGEX_GROUPS
+
+    total = 0
+    for label in field_labels if isinstance(field_labels, list) else []:
+        if not isinstance(label, str):
+            continue  # the schema reports it
+        match = re.findall(FIELD_STRING_REGEX_GROUPS, label) if "." in label else None
+        if match:
+            try:
+                start, end = int(match[0][1]), int(match[0][2])
+            except ValueError:  # digit string past Python's int limit
+                return limit + 1
+            total += max(end - start + 1, 0)
+        else:
+            total += 1
+        if total > limit:
+            return limit + 1
+    return total
 
 
 def validate_template_json(template_data, return_details=False):
@@ -132,6 +159,16 @@ def validate_template_json(template_data, return_details=False):
             )
 
     if isinstance(template_data, dict):
+        field_blocks = template_data.get("fieldBlocks")
+        max_fields = env_int("OMR_MAX_TEMPLATE_FIELDS", DEFAULT_MAX_TEMPLATE_FIELDS)
+        total_fields = 0
+        for block in field_blocks.values() if isinstance(field_blocks, dict) else []:
+            if isinstance(block, dict):
+                total_fields += _count_fields(block.get("fieldLabels"), max_fields)
+        if total_fields > max_fields:
+            errors.append(
+                f"fieldBlocks: too many fields; maximum is {max_fields} in total"
+            )
         for processor in template_data.get("preProcessors") or []:
             # Reads an image from a server path; an upload cannot supply one
             if isinstance(processor, dict) and processor.get("name") == (
@@ -310,6 +347,7 @@ def get_default_template():
 # ---------------------------------------------------------------------------
 
 DEFAULT_MAX_IMAGES = 100
+DEFAULT_MAX_TEMPLATE_FIELDS = 2000  # ~10x the largest sample template (207)
 DEFAULT_MAX_IMAGE_PIXELS = 50_000_000  # 50 MP; a 20000x20000 PNG is ~425 KB
 DEFAULT_REVIEW_THRESHOLD = 0.5  # ponytail: placeholder until core confidence is tuned
 
@@ -381,7 +419,7 @@ def load_json_bytes(raw, what):
         raise ApiError(400, "empty_file", f"{what} is empty")
     try:
         data = json.loads(raw.decode("utf-8-sig"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except ValueError:  # bad UTF-8, bad JSON, or an int over the 4300 digit limit
         raise ApiError(400, "invalid_json", f"{what} is not valid JSON") from None
     if not isinstance(data, dict):
         raise ApiError(400, "invalid_json", f"{what} must be a JSON object")

@@ -7,6 +7,9 @@ Environment settings:
                           unset = same-origin only (no CORS headers)
     OMR_ALLOWED_DIR       root for directory mode; unset = directory mode disabled
     OMR_MAX_IMAGES        max images per request (default 100)
+    OMR_MAX_IMAGE_PIXELS  max width x height of an upload or of the template
+                          pageDimensions (default 50000000)
+    OMR_MAX_TEMPLATE_FIELDS  max fields in a template, all blocks (default 2000)
     OMR_REVIEW_THRESHOLD  confidence below which a result needs manual review
     OMR_DEBUG             "1" enables Flask debug mode for `python -m api.app`
 """
@@ -43,20 +46,26 @@ HTTP_ERROR_CODES = {
 
 # flask-cors treats an origin containing any of these as a regex matched only at
 # the start, so "https://*.x.com" would also admit "https://a.x.com.evil.com"
-_REGEX_CHARS = set("*?[($^")
+_REGEX_CHARS = set("*?[($^\\])")
 
 
-def _is_ipv6_origin(origin):
-    """True for http(s)://[<valid IPv6>][:port] with no regex chars outside the host"""
+def _canonical_ipv6_origin(origin):
+    """Origin as a browser sends it for http(s)://[<valid IPv6>][:port], else None
+
+    The host is rewritten in compressed form ([0:0:0:0:0:0:0:1] -> [::1]); an entry
+    with regex chars outside the host is not an IPv6 origin.
+    """
     scheme, sep, rest = origin.partition("://")
     if scheme not in ("http", "https") or not rest.startswith("["):
-        return False
+        return None
     host, closed, tail = rest[1:].partition("]")
     try:
-        ipaddress.IPv6Address(host)
+        address = ipaddress.IPv6Address(host)
     except ValueError:
-        return False
-    return bool(closed) and not _REGEX_CHARS & set(tail)
+        return None
+    if not closed or _REGEX_CHARS & set(tail):
+        return None
+    return f"{scheme}://[{address.compressed}]{tail}"
 
 
 def _cors_origins():
@@ -67,10 +76,11 @@ def _cors_origins():
         origin = item.strip().rstrip("/")  # browsers send Origin without a slash
         if not origin:
             continue
-        if _is_ipv6_origin(origin):
+        ipv6_origin = _canonical_ipv6_origin(origin)
+        if ipv6_origin:
             # flask-cors reads any origin containing "[" as a regex: escape it and
             # anchor the end so "[::1]" is not taken as a character class
-            origins.append(re.escape(origin) + "$")
+            origins.append(re.escape(ipv6_origin) + "$")
             continue
         if origin != "*" and _REGEX_CHARS & set(origin):
             logging.getLogger(__name__).warning(

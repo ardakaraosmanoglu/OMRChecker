@@ -1105,6 +1105,114 @@ def test_huge_page_dimensions_are_400_on_process(client):
     _assert_error(response, 400, "invalid_template")
 
 
+def _sample_template():
+    return json.loads(Path("samples/sample1/template.json").read_text())
+
+
+def _with_labels(labels):
+    template = _sample_template()
+    template["fieldBlocks"] = {
+        "Big": {
+            "fieldType": "QTYPE_MCQ4",
+            "origin": [10, 10],
+            "fieldLabels": labels,
+            "bubblesGap": 10,
+            "labelsGap": 10,
+        }
+    }
+    return template
+
+
+@pytest.mark.parametrize("what", ["template", "config"])
+def test_int_over_digit_limit_in_uploaded_json_is_400(client, caplog, what):
+    raw = ('{"pageDimensions": [' + "9" * 5000 + ", 1]}").encode()
+    with caplog.at_level("ERROR"):
+        response = client.post(
+            "/api/omr/validate-template" if what == "template" else "/api/omr/process",
+            data=(
+                {"template": (io.BytesIO(raw), "t.json")}
+                if what == "template"
+                else {"image": _image(), "config": (io.BytesIO(raw), "c.json")}
+            ),
+            content_type="multipart/form-data",
+        )
+    _assert_error(response, 400, "invalid_json")
+    assert "Traceback" not in caplog.text and not caplog.records
+
+
+def test_huge_field_label_range_is_rejected_fast(client):
+    import time
+
+    template = _with_labels(["q1..100000000"])
+    started = time.monotonic()
+    body = client.post("/api/omr/validate-template", json=template).get_json()
+    response = _post(client, {"image": _image(), "template": json.dumps(template)})
+    assert time.monotonic() - started < 2
+    assert body["valid"] is False
+    assert any(e.startswith("fieldBlocks: too many fields") for e in body["errors"])
+    _assert_error(response, 400, "invalid_template")
+
+
+def test_field_label_range_with_huge_digits_is_rejected(client):
+    template = _with_labels(["q1.." + "9" * 5000])
+    body = client.post("/api/omr/validate-template", json=template).get_json()
+    assert body["valid"] is False
+    assert any(e.startswith("fieldBlocks: too many fields") for e in body["errors"])
+
+
+def test_field_total_counts_all_blocks_and_follows_env(client, monkeypatch):
+    template = _with_labels(["q1..40", "r5"])
+    template["fieldBlocks"]["Second"] = dict(
+        template["fieldBlocks"]["Big"], fieldLabels=["s1..40"]
+    )
+
+    def errors():
+        body = client.post("/api/omr/validate-template", json=template).get_json()
+        return [e for e in body["errors"] if e.startswith("fieldBlocks: too many")]
+
+    assert errors() == []  # 81 fields, default limit 2000
+    monkeypatch.setenv("OMR_MAX_TEMPLATE_FIELDS", "80")
+    assert errors() != []
+    monkeypatch.setenv("OMR_MAX_TEMPLATE_FIELDS", "81")
+    assert errors() == []
+
+
+def test_all_sample_templates_stay_within_field_limit(client):
+    paths = sorted(Path("samples").glob("**/template*.json"))
+    assert paths
+    for path in paths:
+        try:
+            template = json.loads(path.read_text())
+        except ValueError:
+            continue
+        if not isinstance(template.get("fieldBlocks"), dict):
+            continue
+        body = client.post("/api/omr/validate-template", json=template).get_json()
+        assert not [e for e in body["errors"] if "too many fields" in e], path
+
+
+@pytest.mark.parametrize("entry", ["https://a.com\\.evil", "https://a.com)", "x]y"])
+def test_cors_entry_with_backslash_or_closing_bracket_is_dropped(caplog, entry):
+    from api.app import _cors_origins
+
+    os.environ["OMR_CORS_ORIGINS"] = entry
+    try:
+        with caplog.at_level("WARNING"):
+            assert _cors_origins() == []
+    finally:
+        del os.environ["OMR_CORS_ORIGINS"]
+    assert "Ignoring OMR_CORS_ORIGINS entry" in caplog.text
+
+
+def test_cors_ipv6_origin_is_canonicalised(make_client):
+    from api.app import _cors_origins
+
+    client = make_client({"OMR_CORS_ORIGINS": "http://[0:0:0:0:0:0:0:1]:3000"})
+    assert _cors_origins() == [re.escape("http://[::1]:3000") + "$"]
+    assert _preflight_allow_origin(client, "http://[::1]:3000") == "http://[::1]:3000"
+    assert _preflight_allow_origin(client, "http://1:3000") is None
+
+
 def main():
     """Run all tests"""
     print("=" * 60)
