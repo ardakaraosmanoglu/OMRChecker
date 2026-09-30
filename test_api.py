@@ -1041,6 +1041,44 @@ def test_cors_ipv6_origin_preflight_matches_exactly(make_client):
     assert allowed("http://[::1]:3000.evil.com") is None
 
 
+def _preflight_allow_origin(client, origin):
+    response = client.options(
+        "/api/health",
+        headers={"Origin": origin, "Access-Control-Request-Method": "POST"},
+    )
+    return response.headers.get("Access-Control-Allow-Origin")
+
+
+@pytest.mark.parametrize(
+    "configured, origin, allowed",
+    [
+        ("https://[2001:db8::1]:8443", "https://[2001:db8::1]:8443", True),
+        ("http://[::1]", "http://[::1]", True),
+        ("http://[::1]:3000", "https://[::1]:3000", False),
+        ("http://[::1]:3000", "http://[::2]:3000", False),
+        ("https://ok.com,http://[::1]:3000", "https://ok.com", True),
+        ("https://ok.com,http://[::1]:3000", "http://[::1]:3000", True),
+        ("https://ok.com,http://[::1]:3000", "http://1:3000", False),
+        ("https://ok.com,http://[::1]:3000", "https://evil.com", False),
+        ("http://[::1]:3000/", "http://[::1]:3000", True),
+    ],
+)
+def test_cors_ipv6_preflight_matrix(make_client, configured, origin, allowed):
+    client = make_client({"OMR_CORS_ORIGINS": configured})
+    assert _preflight_allow_origin(client, origin) == (origin if allowed else None)
+
+
+@pytest.mark.parametrize("entry", ["http://[*]:3000", "http://[::1]:*", "[::1]"])
+def test_cors_bracket_wildcard_entry_is_dropped_with_warning(
+    make_client, caplog, entry
+):
+    with caplog.at_level("WARNING"):
+        client = make_client({"OMR_CORS_ORIGINS": entry})
+    assert "Ignoring OMR_CORS_ORIGINS entry" in caplog.text
+    assert _preflight_allow_origin(client, entry) is None
+    assert _preflight_allow_origin(client, "http://[::1]:3000") is None
+
+
 def test_cors_ipv6_wildcard_in_brackets_is_dropped():
     from api.app import _cors_origins
 
