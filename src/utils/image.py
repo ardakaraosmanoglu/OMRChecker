@@ -1,11 +1,12 @@
 """
 
- OMRChecker
+OMRChecker
 
- Author: Udayraj Deshmukh
- Github: https://github.com/Udayraj123
+Author: Udayraj Deshmukh
+Github: https://github.com/Udayraj123
 
 """
+
 import cv2
 import matplotlib.pyplot as plt
 import numpy as np
@@ -102,7 +103,7 @@ class ImageUtils:
         # obtain a consistent order of the points and unpack them
         # individually
         rect = ImageUtils.order_points(pts)
-        (tl, tr, br, bl) = rect
+        tl, tr, br, bl = rect
 
         # compute the width of the new image, which will be the
         width_a = np.sqrt(((br[0] - bl[0]) ** 2) + ((br[1] - bl[1]) ** 2))
@@ -151,5 +152,74 @@ class ImageUtils:
         rect[1] = pts[np.argmin(diff)]
         rect[3] = pts[np.argmax(diff)]
 
+        # sum/diff picks the same point twice for quads rotated close to 45deg
+        if len({tuple(pt) for pt in rect}) < 4:
+            rect = ImageUtils.order_points_by_angle(pts)
+
         # return the ordered coordinates
         return rect
+
+    @staticmethod
+    def order_points_by_angle(pts):
+        """Orders 4 points as tl, tr, br, bl by angle around their centroid"""
+        pts = np.asarray(pts, dtype="float32").reshape(4, 2)
+        centre = pts.mean(axis=0)
+        # image y axis points down, so increasing angle runs clockwise on screen
+        angles = np.arctan2(pts[:, 1] - centre[1], pts[:, 0] - centre[0])
+        clockwise = pts[np.argsort(angles)]
+        # start from the point closest to the top-left image corner
+        start = np.argmin(clockwise.sum(axis=1))
+        return np.roll(clockwise, -start, axis=0)
+
+    @staticmethod
+    def is_valid_quad(pts, max_cosine=0.35, side_ratio=(0.5, 2.0)):
+        """True if 4 points make a convex, roughly rectangular quad"""
+        rect = ImageUtils.order_points(np.asarray(pts, dtype="float32").reshape(4, 2))
+        if not cv2.isContourConvex(rect.reshape(-1, 1, 2)):
+            return False
+        sides = rect - np.roll(rect, -1, axis=0)
+        lengths = np.linalg.norm(sides, axis=1)
+        if lengths.min() < 1e-3:
+            return False
+        for a, b in ((0, 2), (1, 3)):
+            if not side_ratio[0] <= lengths[a] / lengths[b] <= side_ratio[1]:
+                return False
+        prev = -sides[[3, 0, 1, 2]]
+        cosines = np.abs(np.sum(prev * sides, axis=1)) / (
+            np.linalg.norm(prev, axis=1) * lengths
+        )
+        return bool(cosines.max() < max_cosine)
+
+    @staticmethod
+    def is_sane_transform(matrix, image_shape, area_ratio_range=(0.25, 4.0)):
+        """True if a 2x3/3x3 transform keeps the image corners a convex quad of a
+        plausible size. Guards against degenerate RANSAC results."""
+        if matrix is None or not np.all(np.isfinite(matrix)):
+            return False
+        matrix = np.vstack([matrix, [0, 0, 1]]) if matrix.shape[0] == 2 else matrix
+        h, w = image_shape[:2]
+        corners = np.float32([[0, 0], [w, 0], [w, h], [0, h]]).reshape(-1, 1, 2)
+        warped = cv2.perspectiveTransform(corners, matrix.astype("float64"))
+        if not np.all(np.isfinite(warped)) or not cv2.isContourConvex(
+            warped.astype("float32")
+        ):
+            return False
+        area = cv2.contourArea(warped.astype("float32"))
+        return area_ratio_range[0] * w * h <= area <= area_ratio_range[1] * w * h
+
+    @staticmethod
+    def illumination_normalize(image, ksize=None):
+        """Flat-field correction of a grayscale image: divides out the
+        (closing + blur) background estimate to even out shadows and gradients.
+        ksize should be larger than the features that must survive (e.g. markers)."""
+        if ksize is None:
+            ksize = max(15, min(image.shape[:2]) // 20)
+        ksize = int(ksize) | 1
+        background = cv2.morphologyEx(
+            image,
+            cv2.MORPH_CLOSE,
+            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize)),
+        )
+        background = cv2.GaussianBlur(background, (ksize, ksize), 0)
+        flat = cv2.divide(image, background, scale=255)
+        return cv2.normalize(flat, None, 0, 255, cv2.NORM_MINMAX)
