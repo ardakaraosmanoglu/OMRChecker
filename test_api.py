@@ -944,6 +944,100 @@ def test_processing_failure_message_does_not_expose_internals(client, monkeypatc
     assert "/Users/" not in json.dumps(body)
 
 
+# --- QA regression pass for the phase 4 review fixes -------------------------
+
+
+def test_unique_names_handles_adversarial_inputs():
+    from api.utils import unique_names
+
+    for names in (
+        ["a.png", "a_1.png", "a.png", "a.png", "a_1.png"],
+        ["a", "a", "a_1", "a"],
+        [".png", ".png", "a.b.png", "a.b.png"],
+    ):
+        result = unique_names(names)
+        assert len(result) == len(names) and len(set(result)) == len(result)
+    assert unique_names(["x.png"]) == ["x.png"]  # untouched when already unique
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [("0", 0.0), ("1", 1.0), (" 0.3 ", 0.3), ("", 0.5), ("abc", 0.5), ("-inf", 0.5)],
+)
+def test_review_threshold_edges(monkeypatch, value, expected):
+    from api.review import build_review
+
+    monkeypatch.setenv("OMR_REVIEW_THRESHOLD", value)
+    assert build_review(_success({"q1": "A"}))["threshold"] == expected
+
+
+def test_cors_trailing_slash_in_env_still_matches_browser_origin(make_client):
+    client = make_client({"OMR_CORS_ORIGINS": "https://omr.example/"})
+    headers = {"Access-Control-Request-Method": "POST"}
+    ok = client.options(
+        "/api/omr/process", headers={**headers, "Origin": "https://omr.example"}
+    )
+    assert ok.headers["Access-Control-Allow-Origin"] == "https://omr.example"
+
+
+@pytest.mark.parametrize("body", [b"{bad", b"\xff\xfe", b"", b"[]", b"null"])
+def test_bad_json_bodies_are_400_on_both_json_routes(client, body):
+    for route in ("/api/omr/process", "/api/omr/validate-template"):
+        response = client.post(route, data=body, content_type="application/json")
+        _assert_error(response, 400, "invalid_json")
+
+
+@pytest.mark.parametrize("part", ["template", "config"])
+def test_non_utf8_json_parts_are_400(client, part):
+    fields = {"image": _image(), part: (io.BytesIO(b"\xff\xfe{"), f"{part}.json")}
+    _assert_error(_post(client, fields), 400, "invalid_json")
+
+
+def test_blank_sheet_reports_marker_not_found_from_the_real_pipeline(client):
+    blank = cv2.imencode(".png", np.full((900, 600), 255, np.uint8))[1].tobytes()
+    body = _post(client, {"image": _image(blank, "blank.png")}).get_json()
+    assert body["error_code"] == "marker_not_found"
+    assert body["review"]["reasons"] == ["processing_error", "marker_not_found"]
+    assert "Preprocessing" not in body["message"]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="QA: MAX_SCHEMA_ERRORS caps only schema errors; the per-block extra "
+    "checks still add one entry per block (82 entries for 60 blocks)",
+)
+def test_invalid_template_details_do_not_bypass_error_cap(client):
+    blocks = {f"b{i}": {"fieldType": 5} for i in range(60)}
+    response = client.post("/api/omr/validate-template", json={"fieldBlocks": blocks})
+    assert len(response.get_json()["errors"]) <= 30
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="QA: template pageDimensions has no upper bound; one 600KB request "
+    "with [20000, 20000] makes the pipeline allocate ~1.8GB (memory DoS)",
+)
+def test_huge_page_dimensions_are_rejected(client):
+    template = json.loads(Path("samples/sample1/template.json").read_text())
+    template["pageDimensions"] = [20000, 20000]
+    response = client.post("/api/omr/validate-template", json=template)
+    assert response.get_json()["valid"] is False
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="QA: a bracketed IPv6 origin is dropped as if it were a regex",
+)
+def test_cors_ipv6_literal_origin_is_kept():
+    from api.app import _cors_origins
+
+    os.environ["OMR_CORS_ORIGINS"] = "http://[::1]:3000"
+    try:
+        assert _cors_origins() == ["http://[::1]:3000"]
+    finally:
+        del os.environ["OMR_CORS_ORIGINS"]
+
+
 def main():
     """Run all tests"""
     print("=" * 60)
