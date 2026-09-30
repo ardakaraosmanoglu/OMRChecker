@@ -84,8 +84,8 @@ def _cors_origins():
             continue
         if origin != "*" and _REGEX_CHARS & set(origin):
             logging.getLogger(__name__).warning(
-                "Ignoring OMR_CORS_ORIGINS entry %r: wildcards are only allowed "
-                "as a lone '*'",
+                "Ignoring OMR_CORS_ORIGINS entry %r: wildcards and regex "
+                "characters are only allowed as a lone '*'",
                 origin,
             )
             continue

@@ -1153,6 +1153,16 @@ def test_huge_field_label_range_is_rejected_fast(client):
     _assert_error(response, 400, "invalid_template")
 
 
+def test_long_dotted_field_label_is_not_quadratic(client):
+    import time
+
+    template = _with_labels(["a" * 200000 + "."])
+    started = time.monotonic()
+    body = client.post("/api/omr/validate-template", json=template).get_json()
+    assert time.monotonic() - started < 1
+    assert body["valid"] is False  # the schema rejects the label
+
+
 def test_field_label_range_with_huge_digits_is_rejected(client):
     template = _with_labels(["q1.." + "9" * 5000])
     body = client.post("/api/omr/validate-template", json=template).get_json()

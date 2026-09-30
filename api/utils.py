@@ -64,10 +64,12 @@ def _count_fields(field_labels, limit):
     for label in field_labels if isinstance(field_labels, list) else []:
         if not isinstance(label, str):
             continue  # the schema reports it
-        match = re.findall(FIELD_STRING_REGEX_GROUPS, label) if "." in label else None
+        # fullmatch like the schema's ^...$: findall is unanchored and O(n^2) on
+        # long labels containing a dot
+        match = re.fullmatch(FIELD_STRING_REGEX_GROUPS, label) if "." in label else None
         if match:
             try:
-                start, end = int(match[0][1]), int(match[0][2])
+                start, end = int(match.group(2)), int(match.group(3))
             except ValueError:  # digit string past Python's int limit
                 return limit + 1
             total += max(end - start + 1, 0)
