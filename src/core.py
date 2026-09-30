@@ -7,16 +7,73 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from src.constants.common import (
+    AMBIGUOUS_MARGIN,
     CLR_BLACK,
     CLR_DARK_GRAY,
     CLR_GRAY,
+    CONFIDENCE_NORM,
+    FIELD_STATUS_AMBIGUOUS,
+    FIELD_STATUS_BLANK_LOW_CONF,
+    FIELD_STATUS_LOW_CONFIDENCE,
+    FIELD_STATUS_MULTI_MARKED,
+    FIELD_STATUS_OK,
     GLOBAL_PAGE_THRESHOLD_BLACK,
     GLOBAL_PAGE_THRESHOLD_WHITE,
+    LOW_CONFIDENCE_THRESHOLD,
     TEXT_SIZE,
 )
 from src.logger import logger
 from src.utils.image import CLAHE_HELPER, ImageUtils
 from src.utils.interaction import InteractionUtils
+
+
+def bubble_confidence(threshold, value):
+    """0..1 confidence of the marked/blank call for one bubble (see CONFIDENCE_NORM)."""
+    return float(np.clip(abs(threshold - value) / CONFIDENCE_NORM, 0, 1))
+
+
+def classify_field(confidences, marked_count, strip_low_conf=False):
+    """
+    Returns (field_confidence, status) for one field strip.
+    Fields that are not "ok" are meant for manual review, answers stay untouched.
+    """
+    confidence = min(confidences)
+    if strip_low_conf:
+        confidence = min(confidence, LOW_CONFIDENCE_THRESHOLD)
+    if marked_count > 1:
+        status = FIELD_STATUS_MULTI_MARKED
+    elif confidence <= AMBIGUOUS_MARGIN / CONFIDENCE_NORM:
+        status = FIELD_STATUS_AMBIGUOUS
+    elif strip_low_conf or confidence < LOW_CONFIDENCE_THRESHOLD:
+        status = (
+            FIELD_STATUS_BLANK_LOW_CONF
+            if marked_count == 0
+            else FIELD_STATUS_LOW_CONFIDENCE
+        )
+    else:
+        status = FIELD_STATUS_OK
+    return confidence, status
+
+
+def otsu_threshold(values, min_separation):
+    """
+    Otsu split of 1-D values with numpy only. Returns the threshold, or None when
+    the two classes are less than min_separation apart (nothing to split).
+    """
+    v = np.sort(np.asarray(values, dtype=float))
+    n = len(v)
+    if n < 2:
+        return None
+    csum = np.cumsum(v)
+    k = np.arange(1, n)  # class 0 = v[:k], class 1 = v[k:]
+    mean0 = csum[:-1] / k
+    mean1 = (csum[-1] - csum[:-1]) / (n - k)
+    between_var = (k / n) * ((n - k) / n) * (mean0 - mean1) ** 2
+    between_var[v[:-1] == v[1:]] = -1  # cannot split between equal values
+    best = int(np.argmax(between_var))
+    if between_var[best] < 0 or mean1[best] - mean0[best] < min_separation:
+        return None
+    return (v[best] + v[best + 1]) / 2
 
 
 class ImageInstanceOps:
@@ -28,6 +85,10 @@ class ImageInstanceOps:
         super().__init__()
         self.tuning_config = tuning_config
         self.save_image_level = tuning_config.outputs.save_image_level
+        # Filled by read_omr_response: {label: {confidence, status, bubbles}} and
+        # the labels that need manual review (status != ok)
+        self.last_field_confidence = {}
+        self.last_review_queue = []
 
     def apply_preprocessors(self, file_path, in_omr, template):
         tuning_config = self.tuning_config
@@ -80,6 +141,7 @@ class ImageInstanceOps:
             # Overlay Transparencies
             alpha = 0.65
             omr_response = {}
+            field_confidence, review_queue = {}, []
             multi_marked, multi_roll = 0, 0
 
             # TODO Make this part useful for visualizing status checks
@@ -238,7 +300,7 @@ class ImageInstanceOps:
                 all_q_std_vals.extend(q_std_vals)
 
             global_std_thresh, _, _ = self.get_global_threshold(
-                all_q_std_vals
+                all_q_std_vals, otsu_fallback=False
             )  # , "Q-wise Std-dev Plot", plot_show=True, sort_in_plot=True)
             # plt.show()
             # hist = getPlotImg()
@@ -277,7 +339,7 @@ class ImageInstanceOps:
                     no_outliers = all_q_std_vals[total_q_strip_no] < global_std_thresh
                     # print(total_q_strip_no, field_block_bubbles[0].field_label,
                     #   all_q_std_vals[total_q_strip_no], "no_outliers:", no_outliers)
-                    per_q_strip_threshold = self.get_local_threshold(
+                    per_q_strip_threshold, strip_low_conf = self.get_local_threshold(
                         all_q_strip_arrs[total_q_strip_no],
                         global_thr,
                         no_outliers,
@@ -300,18 +362,25 @@ class ImageInstanceOps:
 
                     # TODO: get rid of total_q_box_no
                     detected_bubbles = []
+                    bubble_stats = []
                     for bubble in field_block_bubbles:
-                        bubble_is_marked = (
-                            per_q_strip_threshold > all_q_vals[total_q_box_no]
+                        bubble_value = all_q_vals[total_q_box_no]
+                        bubble_is_marked = per_q_strip_threshold > bubble_value
+                        x, y = bubble.x + field_block.shift, bubble.y
+                        bubble_stats.append(
+                            {
+                                "value": bubble.field_value,
+                                "intensity": round(float(bubble_value), 2),
+                                "marked": bool(bubble_is_marked),
+                                "confidence": bubble_confidence(
+                                    per_q_strip_threshold, bubble_value
+                                ),
+                            }
                         )
                         total_q_box_no += 1
                         if bubble_is_marked:
                             detected_bubbles.append(bubble)
-                            x, y, field_value = (
-                                bubble.x + field_block.shift,
-                                bubble.y,
-                                bubble.field_value,
-                            )
+                            field_value = bubble.field_value
                             cv2.rectangle(
                                 final_marked,
                                 (int(x + box_w / 12), int(y + box_h / 12)),
@@ -360,9 +429,25 @@ class ImageInstanceOps:
                         # multi_roll = multi_marked_local and "Roll" in str(q)
                         multi_marked = multi_marked or multi_marked_local
 
+                    field_label = field_block_bubbles[0].field_label
                     if len(detected_bubbles) == 0:
-                        field_label = field_block_bubbles[0].field_label
                         omr_response[field_label] = field_block.empty_val
+
+                    confidence, status = classify_field(
+                        [b["confidence"] for b in bubble_stats],
+                        len(detected_bubbles),
+                        strip_low_conf,
+                    )
+                    for b in bubble_stats:
+                        b["confidence"] = round(b["confidence"], 3)
+                    # ponytail: one strip per label, a repeated label keeps the last
+                    field_confidence[field_label] = {
+                        "confidence": round(confidence, 3),
+                        "status": status,
+                        "bubbles": bubble_stats,
+                    }
+                    if status != FIELD_STATUS_OK:
+                        review_queue.append(field_label)
 
                     if config.outputs.show_image_level >= 5:
                         if key in all_c_box_vals:
@@ -422,6 +507,8 @@ class ImageInstanceOps:
                 ImageUtils.save_img(image_path, final_marked)
 
             self.append_save_img(2, final_marked)
+            self.last_field_confidence = field_confidence
+            self.last_review_queue = review_queue
 
             if save_dir is not None:
                 for i in range(config.outputs.save_image_level):
@@ -501,6 +588,7 @@ class ImageInstanceOps:
         plot_show=True,
         sort_in_plot=True,
         looseness=1,
+        otsu_fallback=True,
     ):
         """
         Note: Cannot assume qStrip has only-gray or only-white bg
@@ -526,6 +614,9 @@ class ImageInstanceOps:
         Current code is considering ONLY TOP 2 jumps(>= MIN_GAP) to be big,
             gives the smaller one
 
+        Low contrast (mobile photos) may leave no jump above MIN_JUMP. Then an Otsu
+            split is used if its classes are at least MIN_JUMP apart, else the
+            page type default stays. Not for spread-like values (otsu_fallback=False).
         """
         config = self.tuning_config
         PAGE_TYPE_FOR_THRESHOLD, MIN_JUMP, JUMP_DELTA = map(
@@ -569,6 +660,11 @@ class ImageInstanceOps:
                 thr2 = new_thr
         # global_thr = min(thr1,thr2)
         global_thr, j_low, j_high = thr1, thr1 - max1 // 2, thr1 + max1 // 2
+        if otsu_fallback and max1 == MIN_JUMP:
+            otsu_thr = otsu_threshold(q_vals, MIN_JUMP)
+            if otsu_thr is not None:
+                global_thr = otsu_thr
+                j_low, j_high = otsu_thr - MIN_JUMP / 2, otsu_thr + MIN_JUMP / 2
 
         # # For normal images
         # thresholdRead =  116
@@ -623,19 +719,26 @@ class ImageInstanceOps:
             ....||||||
             ||||||||||
 
+        Returns (threshold, low_confidence). low_confidence is True when the
+        strip has no clear jump of its own and the decision is borrowed from the
+        global threshold (or the global threshold contradicts the local split).
         """
         config = self.tuning_config
         # Sort the Q bubbleValues
         q_vals = sorted(q_vals)
+        low_confidence = False
 
         # Small no of pts cases:
         # base case: 1 or 2 pts
         if len(q_vals) < 3:
-            thr1 = (
-                global_thr
-                if np.max(q_vals) - np.min(q_vals) < config.threshold_params.MIN_GAP
-                else np.mean(q_vals)
-            )
+            if q_vals[-1] - q_vals[0] < config.threshold_params.MIN_GAP:
+                thr1 = global_thr
+            else:
+                # Two bubbles far apart: split them, but with only one pair we
+                # cannot tell a mark from uneven lighting unless the global
+                # threshold also falls between them.
+                thr1 = np.mean(q_vals)
+                low_confidence = not q_vals[0] <= global_thr <= q_vals[-1]
         else:
             # qmin, qmax, qmean, qstd = round(np.min(q_vals),2), round(np.max(q_vals),2),
             #   round(np.mean(q_vals),2), round(np.std(q_vals),2)
@@ -674,8 +777,10 @@ class ImageInstanceOps:
                     # All Black or All White case
                     thr1 = global_thr
                 else:
-                    # TODO: Low confidence parameters here
-                    pass
+                    low_confidence = True
+                    if max1 == config.threshold_params.MIN_JUMP:
+                        # No jump at all: the 255 default would mark every bubble
+                        thr1 = global_thr
 
             # if(thr1 == 255):
             #     print("Warning: threshold is unexpectedly 255! (Outlier Delta issue?)",plot_title)
@@ -696,7 +801,7 @@ class ImageInstanceOps:
             # appendSaveImg(6,getPlotImg())
             if plot_show:
                 plt.show()
-        return thr1
+        return thr1, low_confidence
 
     def append_save_img(self, key, img):
         if self.save_image_level >= int(key):
@@ -726,3 +831,51 @@ class ImageInstanceOps:
     def reset_all_save_img(self):
         for i in range(self.save_image_level):
             self.save_img_list[i + 1] = []
+
+
+def _self_check():
+    """Run with: python3 -m src.core"""
+    from src.defaults.config import CONFIG_DEFAULTS
+
+    assert bubble_confidence(100, 100) == 0
+    assert bubble_confidence(100, 100 + CONFIDENCE_NORM / 2) == 0.5
+    assert bubble_confidence(100, 0) == 1
+
+    c_ok, c_edge = 1.0, AMBIGUOUS_MARGIN / CONFIDENCE_NORM
+    c_low = (AMBIGUOUS_MARGIN + LOW_CONFIDENCE_THRESHOLD * CONFIDENCE_NORM) / (
+        2 * CONFIDENCE_NORM
+    )
+    assert classify_field([c_ok, c_ok], 1) == (1.0, FIELD_STATUS_OK)
+    assert classify_field([c_ok, c_ok], 0)[1] == FIELD_STATUS_OK
+    assert classify_field([c_ok, c_ok], 2)[1] == FIELD_STATUS_MULTI_MARKED
+    assert classify_field([c_ok, c_edge], 1)[1] == FIELD_STATUS_AMBIGUOUS
+    assert classify_field([c_ok, c_low], 0)[1] == FIELD_STATUS_BLANK_LOW_CONF
+    assert classify_field([c_ok, c_low], 1)[1] == FIELD_STATUS_LOW_CONFIDENCE
+    conf, status = classify_field([c_ok], 1, strip_low_conf=True)
+    assert conf == LOW_CONFIDENCE_THRESHOLD and status == FIELD_STATUS_LOW_CONFIDENCE
+
+    # low contrast: blank ~170, marked ~140, no window jump above MIN_JUMP
+    assert otsu_threshold([138, 140, 142, 168, 170, 172], 25) == 155
+    assert otsu_threshold([168, 170, 172, 169], 25) is None  # one class only
+    assert otsu_threshold([150, 150, 150], 25) is None
+
+    ops = ImageInstanceOps(CONFIG_DEFAULTS)
+    thr = ops.get_global_threshold([138, 140, 142, 168, 170, 172] * 3, looseness=4)[0]
+    assert 140 < thr < 170, thr
+    assert ops.get_global_threshold([150] * 9, looseness=4)[0] == 200  # page default
+
+    # clear jump, weak jump with outliers (no 255 "mark all"), 2-bubble strips
+    assert ops.get_local_threshold([50, 200, 210, 205], 120, True) == (127.5, False)
+    thr, low = ops.get_local_threshold([150, 155, 160, 152], 120, False)
+    assert thr == 120 and low
+    assert ops.get_local_threshold([150, 155, 160, 152], 120, True) == (120, False)
+    assert ops.get_local_threshold([100, 110], 120, True) == (120, False)
+    assert ops.get_local_threshold([60, 200], 120, True) == (130.0, False)
+    thr, low = ops.get_local_threshold([200, 240], 120, True)
+    assert thr == 220.0 and low  # global contradicts the split
+    assert ops.get_local_threshold([130], 120, True) == (120, False)
+    print("core self-check ok")
+
+
+if __name__ == "__main__":
+    _self_check()

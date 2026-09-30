@@ -52,3 +52,21 @@ CLR_DARK_GRAY = (100, 100, 100)
 # TODO: move to config.json
 GLOBAL_PAGE_THRESHOLD_WHITE = 200
 GLOBAL_PAGE_THRESHOLD_BLACK = 100
+
+# Bubble confidence = clip(|threshold - mean intensity| / CONFIDENCE_NORM, 0, 1)
+# ponytail: linear in raw gray-level distance, not a calibrated probability, and it
+# ignores per-sheet contrast. Upgrade path: scale by the sheet's marked/blank gap.
+CONFIDENCE_NORM = 40
+# Field confidence below this (or a strip that fell back to the global threshold)
+# goes to manual review. ponytail: hand-picked, tune on the labelled benchmark.
+LOW_CONFIDENCE_THRESHOLD = 0.25
+# A bubble within this many gray levels of its threshold can flip on a tiny shift.
+# ponytail: fixed gray-level margin; keep it <= LOW_CONFIDENCE_THRESHOLD * CONFIDENCE_NORM.
+AMBIGUOUS_MARGIN = 6
+
+# Field review statuses (manual review is flagged, answers are never auto-corrected)
+FIELD_STATUS_OK = "ok"
+FIELD_STATUS_MULTI_MARKED = "multi_marked"
+FIELD_STATUS_AMBIGUOUS = "ambiguous"
+FIELD_STATUS_BLANK_LOW_CONF = "blank_low_conf"
+FIELD_STATUS_LOW_CONFIDENCE = "low_confidence"
