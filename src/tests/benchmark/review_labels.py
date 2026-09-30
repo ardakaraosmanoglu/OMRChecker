@@ -188,8 +188,10 @@ def _private_dir_of(dataset_dir, key):
     if is_private_root(root):  # -i <private> (or a symlink to it): the folder itself
         return root
     parts = Path(key).parent.parts
-    if PRIVATE_DIR in parts:
-        return Path(dataset_dir, *parts[: parts.index(PRIVATE_DIR) + 1])
+    for depth in range(1, len(parts) + 1):  # outermost first; aliases count too
+        folder = Path(dataset_dir, *parts[:depth])
+        if is_private_root(folder):
+            return folder
     return None
 
 

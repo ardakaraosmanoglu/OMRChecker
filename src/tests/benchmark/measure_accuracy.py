@@ -69,6 +69,7 @@ def is_verified(entry):
 
 def is_private_root(root):
     """True when root is a 'private' folder, or a symlink to one (bare names only)."""
+    root = Path(root)
     return PRIVATE_DIR in (root.name, Path(os.path.realpath(root)).name)
 
 

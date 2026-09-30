@@ -8,6 +8,7 @@ from src.tests.benchmark.review_labels import (
     _check_out_is_private,
     _default_out,
     _overlay_names,
+    _private_dir_of,
     diff_fields,
     draw_overlay,
     mark_verified,
@@ -277,3 +278,19 @@ def test_symlink_to_private_folder_keeps_review_output_inside_it(tmp_path):
     assert _default_out(link, ["m001.jpg"]) == link / "review"
     with pytest.raises(SystemExit, match="below"):
         _check_out_is_private(tmp_path / "leak", link, ["m001.jpg"])
+    assert not (tmp_path / "leak").exists()
+
+
+def test_symlink_alias_inside_dataset_is_still_private(tmp_path):
+    ds = tmp_path / "ds"
+    private = ds / "tyt" / "private"
+    private.mkdir(parents=True)
+    (ds / "innocent").symlink_to(private, target_is_directory=True)
+    key = "innocent/m001.jpg"
+    assert _private_dir_of(ds, key) == ds / "innocent"
+    assert _private_dir_of(ds, "tyt/private/sub/m.jpg") == private
+    assert _private_dir_of(ds, "tyt/public/m.jpg") is None
+    assert _default_out(ds, [key]) == ds / "innocent" / "review"
+    with pytest.raises(SystemExit, match="below"):
+        _check_out_is_private(tmp_path / "leak", ds, [key])
+    assert not (tmp_path / "leak").exists()
