@@ -10,7 +10,9 @@ import pytest
 from src.tests.benchmark.measure_accuracy import (
     DEFAULT_DATASET_DIR,
     GROUND_TRUTH_FILENAME,
+    classify_error,
     compute_metrics,
+    compute_review_stats,
     load_ground_truth,
     load_predictions,
     main,
@@ -390,3 +392,88 @@ def test_every_private_folder_is_git_ignored():
     if result.returncode == 128:
         pytest.skip("not a git checkout")
     assert result.returncode == 0, "samples/edge_cases/.gitignore must ignore private/"
+
+
+def test_review_stats_split_queue_and_silent_errors():
+    ground_truth = {
+        "p1.jpg": {
+            "labels": {"q1": "A", "q2": "B", "q3": "", "q4": "C", "Phone": "12"}
+        },
+        "gone.jpg": {"labels": {"q1": "A"}},  # unread: not counted
+    }
+    predictions = {
+        "p1.jpg": {"q1": "A", "q2": "", "q3": "AB", "q4": "D", "Phone": "13"}
+    }
+    queue = {"p1.jpg": {"q3": "multi_marked", "q4": "ambiguous"}}
+
+    review = compute_review_stats(
+        ground_truth, predictions, queue, {"p1.jpg": {"Phone"}}
+    )
+
+    assert (review["fields"], review["queued_fields"]) == (5, 2)
+    assert review["review_rate"] == 0.4
+    # outside the queue: q1 ok, q2 missed (silent), Phone wrong -> 1 of 3
+    assert review["auto"] == {"fields": 3, "correct": 1, "accuracy": 0.3333}
+    assert (review["errors_queued"], review["errors_silent"]) == (2, 2)
+    assert review["error_classes"]["missed_mark"] == {
+        "total": 1,
+        "queued": 0,
+        "silent": 1,
+    }
+    assert review["error_classes"]["false_multi"]["queued"] == 1
+    assert review["error_classes"]["id_field"]["silent"] == 1
+    assert review["queue_statuses"] == {"ambiguous": 1, "multi_marked": 1}
+    assert review["questions"]["fields"] == 4
+    assert list(review["pages"]) == ["p1.jpg"]
+
+
+def test_classify_error():
+    assert classify_error("A", "") == "missed_mark"
+    assert classify_error("", "A") == "false_mark"
+    assert classify_error("A", "AB") == "multi_incl_truth"
+    assert classify_error("A", "BC") == "multi_wrong"
+    assert classify_error("A", "B") == "wrong_choice"
+
+
+def test_review_stats_concatenated_labels_are_per_page():
+    # same label q6: two strips on the scan template, one strip on the mobile one
+    ground_truth = {
+        "scan/a.jpg": {"labels": {"q6": "12"}},
+        "mobile/b.jpg": {"labels": {"q6": "A"}},
+    }
+    predictions = {"scan/a.jpg": {"q6": "13"}, "mobile/b.jpg": {"q6": "B"}}
+
+    review = compute_review_stats(
+        ground_truth, predictions, {}, {"scan/a.jpg": {"q6"}, "mobile/b.jpg": set()}
+    )
+
+    assert review["error_classes"]["id_field"]["total"] == 1
+    assert review["error_classes"]["wrong_choice"]["total"] == 1
+
+
+def test_adapter_mode_report_and_guards(tmp_path, monkeypatch, capsys):
+    dataset = tmp_path / "set"
+    dataset.mkdir()
+    (dataset / "a.jpg").write_bytes(b"x")
+    (dataset / GROUND_TRUTH_FILENAME).write_text(
+        json.dumps({"a.jpg": {"labels": {"q1": "A", "q2": "B"}}})
+    )
+    monkeypatch.setattr(
+        "src.tests.benchmark.measure_accuracy.run_adapter",
+        lambda *_: (
+            {"a.jpg": {"q1": "A", "q2": "C"}},
+            set(),
+            set(),
+            {"a.jpg": {"q2": "ambiguous"}},
+            {},
+        ),
+    )
+    out = tmp_path / "out"
+    assert main(["-i", str(dataset), "--adapter", "-o", str(out)]) == 0
+    report = json.loads((out / "accuracy.json").read_text())
+    assert report["review"]["auto"]["accuracy"] == 1.0
+    assert report["review"]["errors_queued"] == 1
+    assert "Review queue" in capsys.readouterr().out
+
+    with pytest.raises(SystemExit):
+        measure(dataset, tmp_path / "o2", skip_run=True, adapter=True)

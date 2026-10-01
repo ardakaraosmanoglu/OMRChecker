@@ -31,10 +31,20 @@ headline has two rows: "verified-only" (human-verified labels) and "all" (verifi
 plus unverified). --min-accuracy gates on verified-only; without verified labels
 the gate is "n/a" and does not fail.
 
+--adapter runs every page through src.api_adapter.process_omr_image (the API path,
+API default config) instead of the CLI. Only that path produces the core's
+field_confidence / review_queue, so it adds the review numbers: review_rate (share of
+fields queued for manual review), auto_accuracy (accuracy of the fields NOT queued, i.e.
+what is accepted automatically), the queue status mix and, per error class, how many
+errors were queued and how many passed silently. The report only holds page ids and
+counts, never field values.
+
 Usage:
     python3 -m src.tests.benchmark.measure_accuracy \
         -i samples/edge_cases --min-accuracy 0.98 \
         -o samples/edge_cases/tyt_mobile/private/out
+    python3 -m src.tests.benchmark.measure_accuracy -i samples/edge_cases/tyt_mobile \
+        --adapter -o samples/edge_cases/tyt_mobile/private/out [--folder-config]
     python3 -m src.tests.benchmark.measure_accuracy -i <dir> --skip-run \
         --outputDir <existing pipeline output dir>
 
@@ -43,6 +53,7 @@ Exit codes: 0 ok, 1 verified accuracy below --min-accuracy, 2 nothing evaluated,
 """
 
 import argparse
+import copy
 import csv
 import json
 import os
@@ -61,6 +72,8 @@ CONFIDENCE_COLUMN_RE = re.compile("conf", re.IGNORECASE)
 UNKNOWN = "unknown"
 PRIVATE_DIR = "private"
 NO_VERIFIED = "n/a – no human-verified labels"
+TEMPLATE_FILENAME = "template.json"
+QUESTION_RE = re.compile(r"q\d+")
 
 
 def is_verified(entry):
@@ -375,6 +388,176 @@ def compute_metrics(
     }
 
 
+def classify_error(expected, predicted, concatenated=False):
+    """Error class of one wrong field (concatenated id fields are not split up)."""
+    if concatenated:
+        return "id_field"
+    if not predicted:
+        return "missed_mark"
+    multi = len(predicted) > 1
+    if not expected:
+        return "false_multi" if multi else "false_mark"
+    if multi:
+        return "multi_incl_truth" if set(expected) <= set(predicted) else "multi_wrong"
+    return "wrong_choice"
+
+
+def _accuracy_block(fields, correct):
+    return {
+        "fields": fields,
+        "correct": correct,
+        "accuracy": _safe_div(correct, fields),
+    }
+
+
+def compute_review_stats(ground_truth, predictions, queue_status, concatenated=None):
+    """
+    Pure function: what the manual-review queue does to the accuracy.
+    queue_status: {image: {label: core status}} for the non-"ok" fields of a page.
+    concatenated: {image: labels built from several bubble strips (phone number ...)};
+    per page because templates differ between datasets.
+    Only pages the pipeline produced a row for are counted. Pages and error classes are
+    reported by id/count only.
+    """
+    fields = queued = correct = queued_correct = 0
+    questions = [0, 0]  # fields, correct
+    auto_questions = [0, 0]
+    statuses = defaultdict(int)
+    errors = defaultdict(lambda: {"total": 0, "queued": 0, "silent": 0})
+    pages = {}
+    for image, entry in sorted(ground_truth.items()):
+        row = predictions.get(image)
+        if row is None or entry.get("expected_error"):
+            continue
+        page_queue = queue_status.get(image, {})
+        page_concat = (concatenated or {}).get(image, ())
+        page_fields = page_correct = page_queued = 0
+        for label, expected in entry["labels"].items():
+            predicted = row.get(label)
+            ok = predicted == expected
+            in_queue = label in page_queue
+            page_fields += 1
+            page_correct += ok
+            page_queued += in_queue
+            if in_queue:
+                statuses[page_queue[label]] += 1
+            if QUESTION_RE.fullmatch(label):
+                questions[0] += 1
+                questions[1] += ok
+                if not in_queue:
+                    auto_questions[0] += 1
+                    auto_questions[1] += ok
+            if not ok:
+                kind = classify_error(expected, predicted, label in page_concat)
+                errors[kind]["total"] += 1
+                errors[kind]["queued" if in_queue else "silent"] += 1
+            queued_correct += ok and in_queue
+        fields += page_fields
+        correct += page_correct
+        queued += page_queued
+        pages[image] = {
+            "fields": page_fields,
+            "accuracy": _safe_div(page_correct, page_fields),
+            "queued": page_queued,
+        }
+    wrong = fields - correct
+    caught = wrong - sum(e["silent"] for e in errors.values())
+    return {
+        "fields": fields,
+        "queued_fields": queued,
+        "review_rate": _safe_div(queued, fields),
+        "auto": _accuracy_block(fields - queued, correct - queued_correct),
+        "queued": _accuracy_block(queued, queued_correct),
+        "errors_total": wrong,
+        "errors_queued": caught,
+        "errors_silent": wrong - caught,
+        "error_capture_rate": _safe_div(caught, wrong),
+        "questions": _accuracy_block(*questions),
+        "auto_questions": _accuracy_block(*auto_questions),
+        "queue_statuses": dict(sorted(statuses.items())),
+        "error_classes": dict(sorted(errors.items())),
+        "pages_with_queue": sum(p["queued"] > 0 for p in pages.values()),
+        "pages": pages,
+    }
+
+
+# ---------------------------------------------------------------- adapter run
+def _template_dir(image, dataset_dir):
+    """Nearest folder from the image up to dataset_dir that holds a template.json."""
+    folder = (Path(dataset_dir) / image).parent
+    root = Path(dataset_dir)
+    while True:
+        if (folder / TEMPLATE_FILENAME).is_file():
+            return folder
+        if folder == root or folder == folder.parent:
+            raise SystemExit(f"No {TEMPLATE_FILENAME} found for {image}")
+        folder = folder.parent
+
+
+def _load_template(folder):
+    """(template dict, marker bytes | None, {label: [raw bubble labels]}, config)"""
+    from src.utils.parsing import parse_fields
+
+    with open(folder / TEMPLATE_FILENAME, encoding="utf-8") as f:
+        template = json.load(f)
+    marker = None
+    for processor in template.get("preProcessors", []):
+        relative = processor.get("options", {}).get("relativePath")
+        if processor.get("name") == "CropOnMarkers" and relative:
+            marker = (folder / relative).read_bytes()
+    groups = {
+        label: parse_fields(label, keys)
+        for label, keys in template.get("customLabels", {}).items()
+    }
+    config_path = folder / "config.json"
+    config = json.loads(config_path.read_text()) if config_path.is_file() else None
+    return template, marker, groups, config
+
+
+def run_adapter(dataset_dir, ground_truth, folder_config=False):
+    """
+    Process every ground-truth page with the API adapter. Default: the API's own
+    default config; folder_config merges the config.json next to each template on top
+    (what a client sending that config would get).
+    Returns (predictions, multi_marked_pages, error_pages, queue_status,
+    {image: concatenated labels}).
+    """
+    # Imported lazily like run_pipeline: the metric code needs no pipeline libraries
+    from src.api_adapter import process_omr_image
+
+    templates, predictions, queue_status = {}, {}, {}
+    multi_pages, error_pages = set(), set()
+    concatenated = {}
+    for image in sorted(ground_truth):
+        folder = _template_dir(image, dataset_dir)
+        if folder not in templates:
+            templates[folder] = _load_template(folder)
+        template, marker, groups, config = templates[folder]
+        concatenated[image] = {label for label, keys in groups.items() if len(keys) > 1}
+        result = process_omr_image(
+            (Path(dataset_dir) / image).read_bytes(),
+            copy.deepcopy(template),
+            config_data=copy.deepcopy(config) if folder_config else None,
+            marker_data=marker,
+            file_name=Path(image).name,
+        )
+        if result["status"] != "success":
+            error_pages.add(image)
+            continue
+        predictions[image] = {k: str(v) for k, v in result["response"].items()}
+        if result["metadata"]["multi_marked"]:
+            multi_pages.add(image)
+        confidence = result["field_confidence"]
+        queue = set(result["review_queue"])
+        queue_status[image] = {}
+        for label in ground_truth[image]["labels"]:
+            raw = groups.get(label, [label])
+            flagged = [r for r in raw if r in queue]
+            if flagged:
+                queue_status[image][label] = confidence[flagged[0]]["status"]
+    return predictions, multi_pages, error_pages, queue_status, concatenated
+
+
 # ---------------------------------------------------------------- reporting
 def _pct(value):
     return "n/a" if value is None else f"{value * 100:.2f}%"
@@ -405,6 +588,31 @@ def _table(title, groups):
         else:
             lines.append(_summary_row(name, summary))
     return lines + [""]
+
+
+def _review_lines(review):
+    lines = [
+        "",
+        "### Review queue (API adapter path)",
+        "",
+        f"- fields queued for manual review: {review['queued_fields']}/"
+        f"{review['fields']} ({_pct(review['review_rate'])}), on "
+        f"{review['pages_with_queue']} pages",
+        f"- auto accuracy (fields outside the queue): "
+        f"{_pct(review['auto']['accuracy'])} of {review['auto']['fields']}",
+        f"- question accuracy: {_pct(review['questions']['accuracy'])} overall, "
+        f"{_pct(review['auto_questions']['accuracy'])} outside the queue",
+        f"- errors: {review['errors_total']}, queued {review['errors_queued']}, "
+        f"silent {review['errors_silent']} "
+        f"(capture rate {_pct(review['error_capture_rate'])})",
+        f"- queue statuses: {review['queue_statuses']}",
+        "",
+        "| error class | total | queued | silent |",
+        "|---|---|---|---|",
+    ]
+    for name, e in review["error_classes"].items():
+        lines.append(f"| {name} | {e['total']} | {e['queued']} | {e['silent']} |")
+    return lines
 
 
 def render_markdown(metrics, worst_labels=10):
@@ -451,13 +659,18 @@ def render_markdown(metrics, worst_labels=10):
             f"{rejection['correctly_rejected']}/{rejection['expected_error_pages']}"
         )
     confidence = metrics["low_confidence"]
-    if confidence:
+    if metrics.get("review"):
+        lines += _review_lines(metrics["review"])
+    elif confidence:
         lines.append(
             f"- low-confidence cells (< {confidence['threshold']}): "
             f"{confidence['low']}/{confidence['cells']} ({_pct(confidence['rate'])})"
         )
     else:
-        lines.append("- low-confidence rate: n/a (no confidence column in output)")
+        lines.append(
+            "- low-confidence rate: n/a (no confidence column in output; "
+            "use --adapter)"
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -488,12 +701,16 @@ def measure(
     skip_run=False,
     verified_only=False,
     low_confidence_threshold=0.5,
+    adapter=False,
+    folder_config=False,
 ):
     dataset_dir = Path(dataset_dir)
     ground_truth = load_ground_truth(dataset_dir, ground_truth_path)
     if verified_only:
         ground_truth = {k: v for k, v in ground_truth.items() if is_verified(v)}
 
+    if adapter and skip_run:
+        raise SystemExit("--adapter runs the pages itself, it cannot use --skip-run")
     private = single_private_dir(dataset_dir) if not skip_run else None
     if private and not (output_dir and strictly_inside(output_dir, private)):
         # the pipeline writes CheckedOMRs/ and Results/*.csv (phone numbers) for
@@ -508,12 +725,21 @@ def measure(
     elif not skip_run and Path(output_dir).exists() and any(Path(output_dir).iterdir()):
         # the pipeline appends to existing CSVs, which would mix old rows in
         raise SystemExit(f"Output directory is not empty: {output_dir}")
-    if not skip_run:
-        run_pipeline(dataset_dir, output_dir)
-
-    predictions, multi_pages, error_pages = load_predictions(
-        output_dir, dataset_dir, ground_truth.keys()
-    )
+    review = None
+    if adapter:
+        Path(output_dir).mkdir(parents=True, exist_ok=True)
+        predictions, multi_pages, error_pages, queue_status, concatenated = run_adapter(
+            dataset_dir, ground_truth, folder_config
+        )
+        review = compute_review_stats(
+            ground_truth, predictions, queue_status, concatenated
+        )
+    else:
+        if not skip_run:
+            run_pipeline(dataset_dir, output_dir)
+        predictions, multi_pages, error_pages = load_predictions(
+            output_dir, dataset_dir, ground_truth.keys()
+        )
     metrics = compute_metrics(
         ground_truth,
         predictions,
@@ -521,6 +747,8 @@ def measure(
         error_pages,
         low_confidence_threshold,
     )
+    if review:
+        metrics["review"] = review
     metrics["output_dir"] = str(output_dir)
     return metrics
 
@@ -551,6 +779,18 @@ def parse_args(argv=None):
         action="store_true",
         help="exit 3 when no label is human-verified (use with --min-accuracy in CI)",
     )
+    parser.add_argument(
+        "--adapter",
+        action="store_true",
+        help="process pages with src.api_adapter (API path) and report review-queue "
+        "numbers; the report holds no field values",
+    )
+    parser.add_argument(
+        "--folder-config",
+        action="store_true",
+        help="with --adapter: also send each template folder's config.json "
+        "(default: the API default config only)",
+    )
     parser.add_argument("--low-confidence-threshold", type=float, default=0.5)
     parser.add_argument("--report-json", help="default: <outputDir>/accuracy.json")
     parser.add_argument("--report-md", help="default: <outputDir>/accuracy.md")
@@ -569,6 +809,8 @@ def main(argv=None):
         args.skip_run,
         args.verified_only,
         args.low_confidence_threshold,
+        args.adapter,
+        args.folder_config,
     )
     markdown = render_markdown(metrics)
     out = Path(metrics["output_dir"])

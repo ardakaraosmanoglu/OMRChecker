@@ -33,7 +33,7 @@ A full-fledged OMR checking software that can read and evaluate OMR sheets scann
 
 | Specs <img width=200/> | ![Current_Speed](https://img.shields.io/badge/Speed-200+_OMRs/min-blue.svg?style=flat-square) ![Min Resolution](https://img.shields.io/badge/Min_Resolution-640x480-blue.svg?style=flat-square) <img width=200/> |
 | :--------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 💯 **Accurate**        | Currently nearly 100% accurate on good quality document scans; and about 90% accurate on mobile images.                                                                                                          |
+| 💯 **Accurate**        | Measured on a small labelled set (provisional labels): 100% on 5 document scans, about 86% on 26 phone photos with the API defaults; the 98% mobile target is **not met yet**. Doubtful reads go to a manual review queue. Details: [docs/BENCHMARK.md](docs/BENCHMARK.md). |
 | 💪🏿 **Robust**          | Supports low resolution, xeroxed sheets. See [**Robustness**](https://github.com/Udayraj123/OMRChecker/wiki/Robustness) for more.                                                                                |
 | ⏩ **Fast**            | Current processing speed without any optimization is 200 OMRs/minute.                                                                                                                                            |
 | ✅ **Customizable**    | [Easily apply](https://github.com/Udayraj123/OMRChecker/wiki/User-Guide) to custom OMR layouts, surveys, etc.                                                                                                    |
@@ -112,7 +112,7 @@ We now support [colored outputs](https://github.com/Udayraj123/OMRChecker/wiki/%
 
 ### 1. Install global dependencies
 
-![opencv 4.0.0](https://img.shields.io/badge/opencv-4.0.0-blue.svg) ![python 3.5+](https://img.shields.io/badge/python-3.5+-blue.svg)
+![opencv 4.8+](https://img.shields.io/badge/opencv-4.8+-blue.svg) ![python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)
 
 To check if python3 and pip is already installed:
 
@@ -139,8 +139,9 @@ Recommended:
 ```bash
 python3 -m pip install --user --upgrade pip
 python3 -m pip install --user opencv-python
-python3 -m pip install --user opencv-contrib-python
 ```
+
+(`requirements.txt` already asks for `opencv-python>=4.8.0`; the contrib build is not needed.)
 
 More details on pip install openCV [here](https://www.pyimagesearch.com/2018/09/19/pip-install-opencv/).
 
@@ -218,6 +219,68 @@ Command: <code>python3 -m pip install --user --upgrade pip</code>
 	Link to Solution: <a href="https://github.com/Udayraj123/OMRChecker/issues/70#issuecomment-1268094136">#70</a>
 </details>
 
+## Accuracy & review queue
+
+Measured numbers, method and the open gap to the 98% goal live in
+[docs/BENCHMARK.md](docs/BENCHMARK.md); no figure is repeated here. Short version: the
+labelled benchmark (`samples/edge_cases`) has provisional labels written by a visual
+agent, not yet confirmed by a person, and the mobile-photo accuracy is below 98%.
+
+**Review queue.** Reading a bubble also produces a confidence. A field whose answer is
+doubtful is _flagged for manual review_ and never corrected automatically. The core
+(`src/core.py`) emits two values per sheet:
+
+- `field_confidence`: `{field: {confidence, status, bubbles}}`
+- `review_queue`: the labels of every field whose `status` is not `ok`
+
+| status           | meaning                                                                  |
+| :--------------- | :----------------------------------------------------------------------- |
+| `ok`             | confident read                                                           |
+| `ambiguous`      | a bubble lies within `AMBIGUOUS_MARGIN` gray levels of its threshold     |
+| `low_confidence` | field confidence below `LOW_CONFIDENCE_THRESHOLD` (0.25), or the strip fell back to the global threshold |
+| `blank_low_conf` | nothing marked, but not confidently blank                                |
+| `multi_marked`   | more than one bubble marked                                              |
+
+The constants are in `src/constants/common.py`; the confidence is a plain gray-level
+distance, not a calibrated probability. The values are returned by the API
+(`api/`, `src/api_adapter.py`) for single and batch requests and shown in the web
+review panel. The CLI Results CSV does not contain them.
+
+**API and web UI.**
+
+```bash
+python3 -m api.app          # http://127.0.0.1:8080/ serves web/index.html
+```
+
+Open `http://127.0.0.1:8080/` (same origin). Other origins need
+`OMR_CORS_ORIGINS`. Endpoint details: [API_README.md](API_README.md),
+[API_USAGE.md](API_USAGE.md).
+
+**Marker fallback.** `CropOnMarkers` first tries the normal marker search; when it
+finds no marker it retries with a flat-field (lighting) normalisation, multi-scale
+template matching and a geometric-consistency check of the four corners. A page that
+still fails is reported as an error instead of being read. A wrong crop that passes
+these checks is not detected yet (see the known limits in the benchmark report).
+
+**Benchmark tools** (`src/tests/benchmark/`): `measure_accuracy` computes field,
+question and page accuracy against `ground_truth.json` (`--adapter` adds the review
+queue numbers), `review_labels` builds review images so a person can verify labels.
+Phone photos in `samples/edge_cases/*/private/` are real student sheets: git-ignored,
+never commit or share them.
+
+**Running the tests**
+
+```bash
+python3 -m pytest src/tests
+```
+
+The snapshot tests expect the time zone `Asia/Kolkata`; `src/tests/conftest.py` sets
+it for every test. The suite passes completely with opencv 4.14; with opencv 4.12 three
+alignment tests in `test_preprocessing_robustness.py` fail
+(`test_alignment_recovers_tilted_copy[homography|affine]`,
+`test_alignment_falls_back_to_akaze`). `requirements.txt` only demands
+`opencv-python>=4.8.0`.
+
 ## OMRChecker for custom OMR Sheets
 
 1. First, [create your own template.json](https://github.com/Udayraj123/OMRChecker/wiki/User-Guide).
@@ -228,7 +291,7 @@ Command: <code>python3 -m pip install --user --upgrade pip</code>
 ## Full Usage
 
 ```
-python3 main.py [--setLayout] [--inputDir dir1] [--outputDir dir1]
+python3 main.py [--setLayout] [--inputDir dir1] [--outputDir dir1] [--debug] [--autoAlign]
 ```
 
 Explanation for the arguments:
@@ -239,13 +302,16 @@ Explanation for the arguments:
 
 `--outputDir`: Specify an output directory.
 
+`-d`, `--debug`: Show full Python tracebacks (by default they are hidden).
+
+`-a`, `--autoAlign`: (experimental) Enable automatic template alignment; use it if the scans show slight misalignments. It performs poorly on a generic OMR sheet.
+
 <details>
 <summary>
  <b>Deprecation logs</b>
 </summary>
 
 - The old `--noCropping` flag has been replaced with the 'CropPage' plugin in "preProcessors" of the template.json(see [samples](https://github.com/Udayraj123/OMRChecker/tree/master/samples)).
-- The `--autoAlign` flag is deprecated due to low performance on a generic OMR sheet
 - The `--template` flag is deprecated and instead it's recommended to keep the template file at the parent folder containing folders of different images
 </details>
 
