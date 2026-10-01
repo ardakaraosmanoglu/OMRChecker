@@ -406,7 +406,9 @@ def test_review_stats_split_queue_and_silent_errors():
     }
     queue = {"p1.jpg": {"q3": "multi_marked", "q4": "ambiguous"}}
 
-    review = compute_review_stats(ground_truth, predictions, queue, {"Phone"})
+    review = compute_review_stats(
+        ground_truth, predictions, queue, {"p1.jpg": {"Phone"}}
+    )
 
     assert (review["fields"], review["queued_fields"]) == (5, 2)
     assert review["review_rate"] == 0.4
@@ -433,6 +435,22 @@ def test_classify_error():
     assert classify_error("A", "B") == "wrong_choice"
 
 
+def test_review_stats_concatenated_labels_are_per_page():
+    # same label q6: two strips on the scan template, one strip on the mobile one
+    ground_truth = {
+        "scan/a.jpg": {"labels": {"q6": "12"}},
+        "mobile/b.jpg": {"labels": {"q6": "A"}},
+    }
+    predictions = {"scan/a.jpg": {"q6": "13"}, "mobile/b.jpg": {"q6": "B"}}
+
+    review = compute_review_stats(
+        ground_truth, predictions, {}, {"scan/a.jpg": {"q6"}, "mobile/b.jpg": set()}
+    )
+
+    assert review["error_classes"]["id_field"]["total"] == 1
+    assert review["error_classes"]["wrong_choice"]["total"] == 1
+
+
 def test_adapter_mode_report_and_guards(tmp_path, monkeypatch, capsys):
     dataset = tmp_path / "set"
     dataset.mkdir()
@@ -447,7 +465,7 @@ def test_adapter_mode_report_and_guards(tmp_path, monkeypatch, capsys):
             set(),
             set(),
             {"a.jpg": {"q2": "ambiguous"}},
-            set(),
+            {},
         ),
     )
     out = tmp_path / "out"

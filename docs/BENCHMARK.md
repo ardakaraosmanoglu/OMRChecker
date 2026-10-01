@@ -32,7 +32,8 @@ numpy 2.5.3, Python 3.14. "Labels unverified" applies to every row.
 - The mobile pages are anonymised copies (`m001.jpg` ...), EXIF removed, from a pool
   of 3551 unlabelled phone photos of the TYT 2026 sheet. They contain handwritten
   names and phone numbers: they never go into the repo, an issue, or a report.
-  Reports below hold page ids and counts only.
+  Reports below hold page ids and counts only. Do not run `--adapter` on raw pool
+  files named after their source: `review.pages` lists every page id.
 - `ground_truth.json` has `labeled_by: visual-agent`, `verified: false` for every
   entry. 3 mobile pages are not sheets (`expected_error`); the pipeline should reject
   them.
@@ -49,7 +50,8 @@ numpy 2.5.3, Python 3.14. "Labels unverified" applies to every row.
   API default config (`api/utils.py:get_default_config`: `MIN_JUMP` 8,
   `CONFIDENT_SURPLUS` 15). `--folder-config` additionally sends the template folder's
   `config.json` (for tyt_mobile that sets `MIN_JUMP` 10 on top of the API defaults;
-  for the scans it supplies the page dimensions the adapter does not know).
+  for the scans it overrides the API default's mobile processing dimensions with the
+  scan ones).
 - Only the API path yields `field_confidence` / `review_queue`, so the review numbers
   exist only for it.
 - Tool: `src/tests/benchmark/measure_accuracy.py`. Gates: `--min-accuracy` (on
@@ -63,8 +65,10 @@ numpy 2.5.3, Python 3.14. "Labels unverified" applies to every row.
   as `PhoneNumber`). "Processed" counts pages the pipeline produced a row for,
   "end-to-end" counts unread pages as fully wrong (identical here: every sheet was
   read).
-- Question accuracy: only `q1..q160`; page exact: every field of the page right.
-- `review_rate`: fields in the review queue / fields. `auto_accuracy`: accuracy of the
+- Question accuracy: every `q<n>` label (`q1..q160` on the phone sheet, `q1..q10` on the scans); page exact: every field of the page right.
+- `review_rate`: fields in the review queue / fields, counted per ground-truth label:
+  a multi-strip field (`PhoneNumber`, 10 strips) counts once, with the status of its
+  first flagged strip, so it is below the API's own `len(review_queue)`. `auto_accuracy`: accuracy of the
   fields **not** in the queue, i.e. what would be accepted automatically.
 - Error capture rate: wrong fields that were queued / all wrong fields. A queued
   error is caught by manual review; a silent one is not.
@@ -88,7 +92,8 @@ Baseline before the five work streams (31 pages, CLI): processed 82.1%, end-to-e
 | API path, API defaults only | 53.1% end-to-end (4 of 5 pages read; 100% on those) | - | - | - |
 
 The last row is a config effect, not an accuracy loss: `sample5/ScanBatch1/camscanner-1.jpg`
-is rejected without the template folder's page dimensions. Both queued scan fields
+is rejected under the API default's mobile processing dimensions; the template
+folder's config overrides them with the scan values. Both queued scan fields
 were read correctly.
 
 ### Phone photos (26 pages, 4238 fields, labels unverified)

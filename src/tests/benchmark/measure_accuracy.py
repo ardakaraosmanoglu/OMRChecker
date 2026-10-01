@@ -410,11 +410,12 @@ def _accuracy_block(fields, correct):
     }
 
 
-def compute_review_stats(ground_truth, predictions, queue_status, concatenated=()):
+def compute_review_stats(ground_truth, predictions, queue_status, concatenated=None):
     """
     Pure function: what the manual-review queue does to the accuracy.
     queue_status: {image: {label: core status}} for the non-"ok" fields of a page.
-    concatenated: labels built from several bubble strips (phone number ...).
+    concatenated: {image: labels built from several bubble strips (phone number ...)};
+    per page because templates differ between datasets.
     Only pages the pipeline produced a row for are counted. Pages and error classes are
     reported by id/count only.
     """
@@ -429,6 +430,7 @@ def compute_review_stats(ground_truth, predictions, queue_status, concatenated=(
         if row is None or entry.get("expected_error"):
             continue
         page_queue = queue_status.get(image, {})
+        page_concat = (concatenated or {}).get(image, ())
         page_fields = page_correct = page_queued = 0
         for label, expected in entry["labels"].items():
             predicted = row.get(label)
@@ -446,7 +448,7 @@ def compute_review_stats(ground_truth, predictions, queue_status, concatenated=(
                     auto_questions[0] += 1
                     auto_questions[1] += ok
             if not ok:
-                kind = classify_error(expected, predicted, label in concatenated)
+                kind = classify_error(expected, predicted, label in page_concat)
                 errors[kind]["total"] += 1
                 errors[kind]["queued" if in_queue else "silent"] += 1
             queued_correct += ok and in_queue
@@ -518,20 +520,20 @@ def run_adapter(dataset_dir, ground_truth, folder_config=False):
     default config; folder_config merges the config.json next to each template on top
     (what a client sending that config would get).
     Returns (predictions, multi_marked_pages, error_pages, queue_status,
-    concatenated_labels).
+    {image: concatenated labels}).
     """
     # Imported lazily like run_pipeline: the metric code needs no pipeline libraries
     from src.api_adapter import process_omr_image
 
     templates, predictions, queue_status = {}, {}, {}
     multi_pages, error_pages = set(), set()
-    concatenated = set()
+    concatenated = {}
     for image in sorted(ground_truth):
         folder = _template_dir(image, dataset_dir)
         if folder not in templates:
             templates[folder] = _load_template(folder)
         template, marker, groups, config = templates[folder]
-        concatenated.update(label for label, keys in groups.items() if len(keys) > 1)
+        concatenated[image] = {label for label, keys in groups.items() if len(keys) > 1}
         result = process_omr_image(
             (Path(dataset_dir) / image).read_bytes(),
             copy.deepcopy(template),
