@@ -1,10 +1,13 @@
 """
 Manual-review flags for OMR results.
 
-Post-processing done purely on the adapter output, so the adapter stays
-untouched. Low-confidence flags are only produced when the result carries
-``confidence`` (sheet level, 0..1, higher is better) and/or ``field_confidence`` (field level), so the
-core can start emitting them later without any change here.
+Post-processing done purely on the adapter output. Low-confidence flags are only
+produced when the result carries ``confidence`` (sheet level, 0..1, higher is
+better) and/or ``field_confidence`` (field level). A field entry is either what the
+core emits, ``{confidence, status, bubbles}``, or a bare number. The core's
+``status`` decides the flag (ambiguous / low_confidence / blank_low_conf ->
+low_confidence, multi_marked -> multi_marked); a bare number is compared with the
+review threshold (default: the core's LOW_CONFIDENCE_THRESHOLD).
 
 Added to every result:
     review: {
@@ -14,7 +17,7 @@ Added to every result:
                                      # (+ marker_not_found | invalid_image)
         threshold: float,
         confidence: float | None,    # sheet level, when available
-        fields: {field: {value, flag, flags, confidence}},
+        fields: {field: {value, flag, flags, confidence, status}},
     }
 Batch results additionally get ``review_count`` and ``review_queue``.
 """
@@ -22,6 +25,7 @@ Batch results additionally get ``review_count`` and ``review_queue``.
 import logging
 
 from api.utils import DEFAULT_REVIEW_THRESHOLD, env_float
+from src.constants.common import FIELD_STATUS_MULTI_MARKED, FIELD_STATUS_OK
 from src.utils.parsing import parse_fields
 
 LOGGER = logging.getLogger(__name__)
@@ -50,6 +54,18 @@ def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _field_conf_entry(entry):
+    """core entry or bare number -> (confidence | None, status | None)"""
+    if isinstance(entry, dict):
+        conf = entry.get("confidence")
+        status = entry.get("status")
+        return (
+            conf if _is_number(conf) else None,
+            status if isinstance(status, str) else None,
+        )
+    return (entry if _is_number(entry) else None), None
+
+
 def _label_groups(template_data):
     """customLabels of the template -> {concatenated field: [raw columns]}"""
     groups = {}
@@ -76,19 +92,35 @@ def _field_review(field, value, raw, columns, field_conf, threshold):
     if any(not str(v).strip() for v in col_values):
         flags.append(FLAG_EMPTY)
 
-    confs = [field_conf.get(c) for c in [field, *columns]]
-    confs = [c for c in confs if _is_number(c)]
+    entries = [
+        _field_conf_entry(field_conf.get(c)) for c in dict.fromkeys([field, *columns])
+    ]
+    confs = [conf for conf, _ in entries if conf is not None]
     confidence = min(confs) if confs else None
-    if confidence is not None and confidence < threshold:
-        flags.append(FLAG_LOW)
+    statuses = [status for _, status in entries if status]
+    if statuses:
+        # The core classified the strip(s): its status wins over our threshold
+        bad = [st for st in statuses if st != FIELD_STATUS_OK]
+        if FIELD_STATUS_MULTI_MARKED in bad and FLAG_MULTI not in flags:
+            flags.append(FLAG_MULTI)
+        if any(st != FIELD_STATUS_MULTI_MARKED for st in bad):
+            flags.append(FLAG_LOW)
+        status = bad[0] if bad else FIELD_STATUS_OK
+    else:
+        status = None
+        if confidence is not None and confidence < threshold:
+            flags.append(FLAG_LOW)
 
     primary = next((f for f in _FLAG_PRIORITY if f in flags), FLAG_OK)
-    return {
+    entry = {
         "value": value,
         "flag": primary,
         "flags": flags,
         "confidence": confidence,
     }
+    if status:
+        entry["status"] = status  # core classification, absent for bare numbers
+    return entry
 
 
 def build_review(result, groups=None, threshold=None):

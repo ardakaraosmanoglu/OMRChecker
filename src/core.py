@@ -55,10 +55,20 @@ def classify_field(confidences, marked_count, strip_low_conf=False):
     return confidence, status
 
 
-def otsu_threshold(values, min_separation):
+# The smaller Otsu class may hold at most this share of the values. Marks are a
+# minority of the bubbles; a split near 50/50 is a uniform spread or one soft blob
+# (empty page, shading) that only has a threshold by construction. A sigma-distance
+# test cannot tell them apart: real low-contrast sheets sit at 2-3 pooled std, the
+# uniform spread at 3.5. ponytail: hand-picked, tuned on the labelled benchmark; a
+# bimodality test (dip statistic) would be the exact check.
+OTSU_MAX_MINORITY_SHARE = 0.4
+
+
+def otsu_threshold(values, min_separation, max_minority=OTSU_MAX_MINORITY_SHARE):
     """
     Otsu split of 1-D values with numpy only. Returns the threshold, or None when
-    the two classes are less than min_separation apart (nothing to split).
+    the two classes are less than min_separation apart or too evenly sized (see
+    OTSU_MAX_MINORITY_SHARE): there is nothing to split.
     """
     v = np.sort(np.asarray(values, dtype=float))
     n = len(v)
@@ -72,6 +82,8 @@ def otsu_threshold(values, min_separation):
     between_var[v[:-1] == v[1:]] = -1  # cannot split between equal values
     best = int(np.argmax(between_var))
     if between_var[best] < 0 or mean1[best] - mean0[best] < min_separation:
+        return None
+    if min(best + 1, n - best - 1) / n > max_minority:
         return None
     return (v[best] + v[best + 1]) / 2
 
@@ -107,6 +119,9 @@ class ImageInstanceOps:
     def read_omr_response(self, template, image, name, save_dir=None):
         config = self.tuning_config
         auto_align = config.alignment_params.auto_align
+        # A shared instance (batch) must never carry the previous sheet's values
+        self.last_field_confidence = {}
+        self.last_review_queue = []
         try:
             img = image.copy()
             # origDim = img.shape[:2]
@@ -855,14 +870,20 @@ def _self_check():
     assert conf == LOW_CONFIDENCE_THRESHOLD and status == FIELD_STATUS_LOW_CONFIDENCE
 
     # low contrast: blank ~170, marked ~140, no window jump above MIN_JUMP
-    assert otsu_threshold([138, 140, 142, 168, 170, 172], 25) == 155
+    assert otsu_threshold([138, 140, 168, 169, 170, 171, 172, 173], 25) == 154
+    assert otsu_threshold([138, 140, 142, 168, 170, 172], 25) is None  # 50/50 split
     assert otsu_threshold([168, 170, 172, 169], 25) is None  # one class only
     assert otsu_threshold([150, 150, 150], 25) is None
+    # empty page: values spread evenly 140..230, no marks and no gap, no split
+    assert otsu_threshold(np.linspace(140, 230, 90), 25) is None
 
     ops = ImageInstanceOps(CONFIG_DEFAULTS)
-    thr = ops.get_global_threshold([138, 140, 142, 168, 170, 172] * 3, looseness=4)[0]
+    marks_minority = [138, 140, 142] + [168, 169, 170, 171, 172, 173] * 3
+    thr = ops.get_global_threshold(marks_minority, looseness=4)[0]
     assert 140 < thr < 170, thr
     assert ops.get_global_threshold([150] * 9, looseness=4)[0] == 200  # page default
+    spread = list(np.linspace(140, 230, 90))
+    assert ops.get_global_threshold(spread, looseness=4)[0] == 200  # not 185
 
     # clear jump, weak jump with outliers (no 255 "mark all"), 2-bubble strips
     assert ops.get_local_threshold([50, 200, 210, 205], 120, True) == (127.5, False)

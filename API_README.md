@@ -206,9 +206,17 @@ Adjust processing parameters in `config.json`:
     "multi_marked_count": 0,
     "image_dimensions": [1754, 1240]
   },
+  "field_confidence": {
+    "q1": {"confidence": 0.82, "status": "ok", "bubbles": ["..."]}
+  },
+  "review_queue": ["q7"],
   "processing_time": 2.34
 }
 ```
+`field_confidence` is the core's per-field verdict (`ok`, `ambiguous`,
+`low_confidence`, `blank_low_conf`, `multi_marked`); `review_queue` lists the labels
+that are not `ok`. Both are also set on every item of a batch result.
+The `review` block is derived from them.
 
 ### Error Response
 Every error (400/404/405/413/500) has the same shape:

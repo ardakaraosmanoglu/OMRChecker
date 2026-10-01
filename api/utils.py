@@ -16,6 +16,8 @@ import pandas as pd
 from flask import send_file
 from werkzeug.utils import secure_filename
 
+from src.constants.common import LOW_CONFIDENCE_THRESHOLD
+
 LOGGER = logging.getLogger(__name__)
 MAX_SCHEMA_ERRORS = 20
 ALLOWED_IMAGE_EXTENSIONS = {"png", "jpg", "jpeg"}
@@ -326,7 +328,10 @@ def get_default_config():
             "processing_height": 1754,
             "processing_width": 1240,
         },
-        "threshold_params": {"MIN_JUMP": 10},
+        # Phone photos: tuned on samples/edge_cases (mobile accuracy 78.7% -> 86.2%)
+        # with MIN_JUMP 10 / CONFIDENT_SURPLUS 5. ponytail: 26 pages with provisional
+        # labels, re-tune once human-verified labels exist.
+        "threshold_params": {"MIN_JUMP": 8, "CONFIDENT_SURPLUS": 15},
         "outputs": {
             "filter_out_multimarked_files": False,
             "show_image_level": 0,  # Disable image display for API
@@ -356,7 +361,9 @@ def get_default_template():
 DEFAULT_MAX_IMAGES = 100
 DEFAULT_MAX_TEMPLATE_FIELDS = 2000  # ~10x the largest sample template (207)
 DEFAULT_MAX_IMAGE_PIXELS = 50_000_000  # 50 MP; a 20000x20000 PNG is ~425 KB
-DEFAULT_REVIEW_THRESHOLD = 0.5  # ponytail: placeholder until core confidence is tuned
+# Only used for bare numeric confidences (sheet level); core field entries carry
+# their own status, classified against this same constant
+DEFAULT_REVIEW_THRESHOLD = LOW_CONFIDENCE_THRESHOLD
 
 # Leading bytes of the only formats we accept (extension alone is never trusted)
 IMAGE_SIGNATURES = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")

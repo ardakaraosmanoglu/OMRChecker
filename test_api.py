@@ -34,6 +34,8 @@ except ImportError:
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from src.constants.common import LOW_CONFIDENCE_THRESHOLD  # noqa: E402
+
 # API base URL
 BASE_URL = "http://localhost:8080"
 
@@ -455,7 +457,41 @@ def test_review_threshold_from_env(monkeypatch):
     monkeypatch.setenv("OMR_REVIEW_THRESHOLD", "0.5")
     assert build_review(result)["needs_review"] is False
     monkeypatch.setenv("OMR_REVIEW_THRESHOLD", "not-a-number")
-    assert build_review(result)["threshold"] == 0.5
+    from api.utils import DEFAULT_REVIEW_THRESHOLD
+
+    assert DEFAULT_REVIEW_THRESHOLD == LOW_CONFIDENCE_THRESHOLD
+    assert build_review(result)["threshold"] == LOW_CONFIDENCE_THRESHOLD
+
+
+def test_review_uses_core_field_status():
+    """Core emits {confidence, status, bubbles}; its status wins over the threshold"""
+    from api.review import annotate_review
+
+    def entry(confidence, status):
+        return {"confidence": confidence, "status": status, "bubbles": []}
+
+    result = _success(
+        {"q1": "A", "q2": "B", "q3": "", "q4": "CD", "Phone": "12"},
+        raw={"q1": "A", "q2": "B", "q3": "", "q4": "CD", "p1": "1", "p2": "2"},
+        field_confidence={
+            "q1": entry(0.9, "ok"),
+            "q2": entry(0.1, "ambiguous"),  # below any threshold, status decides
+            "q3": entry(0.2, "blank_low_conf"),
+            "q4": entry(0.8, "multi_marked"),
+            "p1": entry(0.9, "ok"),
+            "p2": entry(0.2, "low_confidence"),
+        },
+    )
+    annotate_review(result, {"customLabels": {"Phone": ["p1..2"]}}, threshold=0.99)
+    fields = result["review"]["fields"]
+    assert fields["q1"]["flag"] == "ok" and fields["q1"]["status"] == "ok"
+    assert fields["q2"]["flag"] == "low_confidence"
+    assert fields["q2"]["status"] == "ambiguous" and fields["q2"]["confidence"] == 0.1
+    assert "low_confidence" in fields["q3"]["flags"]
+    assert fields["q4"]["flags"] == ["multi_marked"]
+    assert fields["Phone"]["flag"] == "low_confidence"
+    assert fields["Phone"]["confidence"] == 0.2
+    assert result["review"]["reasons"] == ["low_confidence", "multi_marked"]
 
 
 def test_batch_route_builds_review_queue(client, monkeypatch):
@@ -963,7 +999,14 @@ def test_unique_names_handles_adversarial_inputs():
 
 @pytest.mark.parametrize(
     "value, expected",
-    [("0", 0.0), ("1", 1.0), (" 0.3 ", 0.3), ("", 0.5), ("abc", 0.5), ("-inf", 0.5)],
+    [
+        ("0", 0.0),
+        ("1", 1.0),
+        (" 0.3 ", 0.3),
+        ("", LOW_CONFIDENCE_THRESHOLD),
+        ("abc", LOW_CONFIDENCE_THRESHOLD),
+        ("-inf", LOW_CONFIDENCE_THRESHOLD),
+    ],
 )
 def test_review_threshold_edges(monkeypatch, value, expected):
     from api.review import build_review
@@ -1293,7 +1336,7 @@ def test_review_threshold_out_of_range_falls_back(monkeypatch, value):
     from api.review import build_review
 
     monkeypatch.setenv("OMR_REVIEW_THRESHOLD", value)
-    assert build_review(_success({"q1": "A"}))["threshold"] == 0.5
+    assert build_review(_success({"q1": "A"}))["threshold"] == LOW_CONFIDENCE_THRESHOLD
 
 
 @pytest.mark.parametrize(
@@ -1341,3 +1384,75 @@ def test_web_ui_keeps_review_queue_out_of_local_storage():
     assert html.count("localStorage") == 1
     assert "localStorage.removeItem(STORAGE_KEY)" in html
     assert "text.length > 1 &&" in html
+
+
+# --- adapter: core confidence reaches the result ------------------------------
+
+ADRIAN_DIR = Path("samples/sample2")
+
+
+def _adrian():
+    template = json.loads((ADRIAN_DIR / "template.json").read_text(encoding="utf-8"))
+    images = [
+        (ADRIAN_DIR / "AdrianSample" / name).read_bytes()
+        for name in ("adrian_omr.png", "adrian_omr_2.png")
+    ]
+    return template, images
+
+
+def test_adapter_single_exposes_field_confidence_and_flags_low_confidence(monkeypatch):
+    from api.review import annotate_review
+    from src.api_adapter import process_omr_image
+
+    template, (image, _) = _adrian()
+    result = process_omr_image(image, template, file_name="a.png")
+    assert result["status"] == "success"
+    assert result["field_confidence"]
+    assert isinstance(result["review_queue"], list)
+    json.dumps(result["field_confidence"])  # plain python types only
+
+    # force the core verdict: every field low confidence
+    monkeypatch.setattr(
+        "src.core.classify_field", lambda *a, **k: (0.1, "low_confidence")
+    )
+    forced = process_omr_image(image, template, file_name="a.png")
+    review = annotate_review(forced, template)["review"]
+    assert "low_confidence" in review["reasons"]
+    assert any("low_confidence" in f["flags"] for f in review["fields"].values())
+
+
+def test_adapter_batch_results_carry_own_field_confidence():
+    from src.api_adapter import process_omr_batch
+
+    template, images = _adrian()
+    out = process_omr_batch(images, ["a.png", "b.png"], template)
+    assert out["successful"] == 2
+    first, second = out["results"]
+    assert first["field_confidence"] and second["field_confidence"]
+    # each sheet gets its own dict, not one shared object
+    assert first["field_confidence"] is not second["field_confidence"]
+    json.dumps(out["results"])
+
+
+def test_core_resets_confidence_when_read_fails(monkeypatch):
+    """A shared instance (batch) must not leak the previous sheet's confidence"""
+    from src.api_adapter import _create_template_from_dict, _prepare_config
+    from src.core import ImageInstanceOps
+    from src.utils.image import ImageUtils
+
+    template_data, (image, _) = _adrian()
+    config = _prepare_config(None, False, disable_display=True)
+    template = _create_template_from_dict(template_data, config)
+    ops = ImageInstanceOps(config)
+    gray = cv2.imdecode(np.frombuffer(image, np.uint8), cv2.IMREAD_GRAYSCALE)
+    processed = ops.apply_preprocessors(Path("a.png"), gray, template)
+    ops.read_omr_response(template, processed, "a.png")
+    assert ops.last_field_confidence
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(ImageUtils, "resize_util", boom)
+    with pytest.raises(RuntimeError):
+        ops.read_omr_response(template, processed, "b.png")
+    assert ops.last_field_confidence == {} and ops.last_review_queue == []
