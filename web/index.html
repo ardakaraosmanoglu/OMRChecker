@@ -1190,6 +1190,8 @@
                 multi_marked: 'Çoklu işaret',
                 empty: 'Boş',
                 low_confidence: 'Düşük güven',
+                ambiguous: 'Belirsiz (eşiğe çok yakın)',
+                blank_low_conf: 'Boş görünüyor, düşük güven',
                 incomplete_field: 'Eksik alan',
                 processing_error: 'İşlem hatası',
                 marker_not_found: 'Köşe işaretleri fotoğrafta tam görünmeli',
@@ -1273,7 +1275,8 @@
                     fields[name] = {
                         value: String((f && f.value) ?? ''),
                         flags,
-                        confidence: typeof (f && f.confidence) === 'number' ? f.confidence : null
+                        confidence: typeof (f && f.confidence) === 'number' ? f.confidence : null,
+                        status: typeof (f && f.status) === 'string' ? f.status : null
                     };
                 }
                 return {
@@ -1380,6 +1383,7 @@
                     (f.flags.length ? f.flags : ['ok']).forEach(k => flagCell.append(tag(k), ' '));
                     const conf = el('td', '', f.confidence === null ? 'n/a' : f.confidence.toFixed(2));
                     if (f.confidence === null) conf.title = 'Sunucu bu alan için güven skoru döndürmedi';
+                    else if (f.status && f.status !== 'ok') conf.title = label(f.status);
                     const inputCell = el('td');
                     const input = el('input');
                     input.type = 'text';

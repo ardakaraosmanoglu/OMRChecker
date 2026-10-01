@@ -22,7 +22,7 @@ CONFIG_SCHEMA = {
             "properties": {
                 "GAMMA_LOW": {"type": "number", "minimum": 0, "maximum": 1},
                 "MIN_GAP": {"type": "integer", "minimum": 10, "maximum": 100},
-                "MIN_JUMP": {"type": "integer", "minimum": 10, "maximum": 100},
+                "MIN_JUMP": {"type": "integer", "minimum": 5, "maximum": 100},
                 "CONFIDENT_SURPLUS": {"type": "integer", "minimum": 0, "maximum": 20},
                 "JUMP_DELTA": {"type": "integer", "minimum": 10, "maximum": 100},
                 "PAGE_TYPE_FOR_THRESHOLD": {

@@ -34,6 +34,8 @@ except ImportError:
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from src.constants.common import LOW_CONFIDENCE_THRESHOLD  # noqa: E402
+
 # API base URL
 BASE_URL = "http://localhost:8080"
 
@@ -455,7 +457,41 @@ def test_review_threshold_from_env(monkeypatch):
     monkeypatch.setenv("OMR_REVIEW_THRESHOLD", "0.5")
     assert build_review(result)["needs_review"] is False
     monkeypatch.setenv("OMR_REVIEW_THRESHOLD", "not-a-number")
-    assert build_review(result)["threshold"] == 0.5
+    from api.utils import DEFAULT_REVIEW_THRESHOLD
+
+    assert DEFAULT_REVIEW_THRESHOLD == LOW_CONFIDENCE_THRESHOLD
+    assert build_review(result)["threshold"] == LOW_CONFIDENCE_THRESHOLD
+
+
+def test_review_uses_core_field_status():
+    """Core emits {confidence, status, bubbles}; its status wins over the threshold"""
+    from api.review import annotate_review
+
+    def entry(confidence, status):
+        return {"confidence": confidence, "status": status, "bubbles": []}
+
+    result = _success(
+        {"q1": "A", "q2": "B", "q3": "", "q4": "CD", "Phone": "12"},
+        raw={"q1": "A", "q2": "B", "q3": "", "q4": "CD", "p1": "1", "p2": "2"},
+        field_confidence={
+            "q1": entry(0.9, "ok"),
+            "q2": entry(0.1, "ambiguous"),  # below any threshold, status decides
+            "q3": entry(0.2, "blank_low_conf"),
+            "q4": entry(0.8, "multi_marked"),
+            "p1": entry(0.9, "ok"),
+            "p2": entry(0.2, "low_confidence"),
+        },
+    )
+    annotate_review(result, {"customLabels": {"Phone": ["p1..2"]}}, threshold=0.99)
+    fields = result["review"]["fields"]
+    assert fields["q1"]["flag"] == "ok" and fields["q1"]["status"] == "ok"
+    assert fields["q2"]["flag"] == "low_confidence"
+    assert fields["q2"]["status"] == "ambiguous" and fields["q2"]["confidence"] == 0.1
+    assert "low_confidence" in fields["q3"]["flags"]
+    assert fields["q4"]["flags"] == ["multi_marked"]
+    assert fields["Phone"]["flag"] == "low_confidence"
+    assert fields["Phone"]["confidence"] == 0.2
+    assert result["review"]["reasons"] == ["low_confidence", "multi_marked"]
 
 
 def test_batch_route_builds_review_queue(client, monkeypatch):
@@ -963,7 +999,14 @@ def test_unique_names_handles_adversarial_inputs():
 
 @pytest.mark.parametrize(
     "value, expected",
-    [("0", 0.0), ("1", 1.0), (" 0.3 ", 0.3), ("", 0.5), ("abc", 0.5), ("-inf", 0.5)],
+    [
+        ("0", 0.0),
+        ("1", 1.0),
+        (" 0.3 ", 0.3),
+        ("", LOW_CONFIDENCE_THRESHOLD),
+        ("abc", LOW_CONFIDENCE_THRESHOLD),
+        ("-inf", LOW_CONFIDENCE_THRESHOLD),
+    ],
 )
 def test_review_threshold_edges(monkeypatch, value, expected):
     from api.review import build_review
@@ -1293,7 +1336,7 @@ def test_review_threshold_out_of_range_falls_back(monkeypatch, value):
     from api.review import build_review
 
     monkeypatch.setenv("OMR_REVIEW_THRESHOLD", value)
-    assert build_review(_success({"q1": "A"}))["threshold"] == 0.5
+    assert build_review(_success({"q1": "A"}))["threshold"] == LOW_CONFIDENCE_THRESHOLD
 
 
 @pytest.mark.parametrize(
