@@ -105,7 +105,9 @@ def process_omr_image(
                 'multi_roll': bool(multi_roll),
                 'multi_marked_count': int(multi_marked),
                 'image_dimensions': list(image.shape[:2])
-            }
+            },
+            'field_confidence': image_ops.last_field_confidence,
+            'review_queue': image_ops.last_review_queue
         }
 
         # Add evaluation if provided
@@ -437,7 +439,9 @@ def process_dir_for_api(
                     'multi_roll': bool(multi_roll),
                     'multi_marked_count': int(multi_marked),
                     'image_dimensions': list(image.shape[:2])
-                }
+                },
+                'field_confidence': image_ops.last_field_confidence,
+                'review_queue': image_ops.last_review_queue
             }
 
             # Add processed image if requested

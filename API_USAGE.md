@@ -142,6 +142,8 @@ curl -X POST http://localhost:8080/api/omr/process \
     "multi_marked_count": 0,
     "image_dimensions": [1754, 1240]
   },
+  "field_confidence": {"q1": {"confidence": 0.82, "status": "ok", "bubbles": ["..."]}},
+  "review_queue": ["q7"],
   "processed_image": "base64_encoded_image_string",
   "processing_time": 2.34
 }

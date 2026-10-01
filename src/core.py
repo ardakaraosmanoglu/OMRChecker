@@ -119,6 +119,9 @@ class ImageInstanceOps:
     def read_omr_response(self, template, image, name, save_dir=None):
         config = self.tuning_config
         auto_align = config.alignment_params.auto_align
+        # A shared instance (batch) must never carry the previous sheet's values
+        self.last_field_confidence = {}
+        self.last_review_queue = []
         try:
             img = image.copy()
             # origDim = img.shape[:2]
