@@ -5,6 +5,12 @@ import cv2
 import numpy as np
 
 from src.constants.image_processing import (
+    ARUCO_MAX_GRID_MOVE,
+    ARUCO_MIN_FOR_BEND,
+    ARUCO_MIN_GRID_SCORE,
+    ARUCO_MIN_TO_TRUST,
+    ARUCO_RANSAC_ERROR,
+    ARUCO_SHARPEN_SIGMAS,
     DEFAULT_BLACK_COLOR,
     DEFAULT_BORDER_REMOVE,
     DEFAULT_GAUSSIAN_BLUR_PARAMS_MARKER,
@@ -23,14 +29,48 @@ from src.constants.image_processing import (
     MARKER_FALLBACK_SCALE_RANGE,
     MARKER_FALLBACK_SCALE_STEP,
     MARKER_FALLBACK_SIZE_TOLERANCE,
+    MARKER_GLOBAL_CANDIDATES,
+    MARKER_GLOBAL_MEAN_SCORE,
+    MARKER_GLOBAL_PEAKS_PER_SCALE,
+    MARKER_GLOBAL_SIZE_TOLERANCE,
+    GOOD_GRID_SCORE,
+    GRID_OFFSET_COST,
+    MAX_GRID_MOVE,
+    MIN_GRID_EDGE,
+    MIN_GRID_SCORE,
     MARKER_RECTANGLE_COLOR,
     NORMAL_RECT_COLOR,
     QUADRANT_DIVISION,
 )
+from src.grid_align import table_polygons
 from src.logger import logger
 from src.processors.interfaces.ImagePreprocessor import ImagePreprocessor
 from src.utils.image import ImageUtils
 from src.utils.interaction import InteractionUtils
+
+
+def find_aruco(image, count):
+    """ArUco markers (DICT_4X4_50) with an id below count: {id: 4 corners}.
+
+    Enlarged, then sharpened in steps: at phone resolution a marker cell is a few
+    pixels, and a slightly blurred photo loses most markers without it."""
+    detector = cv2.aruco.ArucoDetector(
+        cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+    )
+    large = cv2.resize(image, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    found = {}
+    for sigma in ARUCO_SHARPEN_SIGMAS:
+        view = large
+        if sigma:
+            blurred = cv2.GaussianBlur(large, (0, 0), sigma)
+            view = cv2.addWeighted(large, 4, blurred, -3, 0)
+        corners, ids, _ = detector.detectMarkers(view)
+        for quad, marker_id in zip(corners, [] if ids is None else ids.ravel()):
+            if marker_id < count:
+                found.setdefault(int(marker_id), quad[0] / 2)
+        if len(found) == count:
+            break
+    return found
 
 
 class CropOnMarkers(ImagePreprocessor):
@@ -63,15 +103,176 @@ class CropOnMarkers(ImagePreprocessor):
         return [self.marker_path]
 
     def apply_filter(self, image, file_path):
-        # the regular search draws on the image, keep a clean copy for the fallback
+        # the regular search draws on the image, keep a clean copy for the others
         clean_image = image.copy()
-        warped = self.apply_regular_filter(image, file_path)
-        if warped is not None:
-            return warped
-        logger.warning(
-            f"Markers not found in the regular search, trying robust fallback: {file_path}"
+        if not self.tuning_config.alignment_params.grid_align:
+            # no grid to check a crop against: the first one found stands
+            warped = self.apply_regular_filter(image, file_path)
+            if warped is not None:
+                return warped
+            logger.warning(
+                f"Markers not found in the regular search, trying robust fallback: {file_path}"
+            )
+            return self.apply_fallback_filter(clean_image, file_path)
+
+        # cheapest and most often right first; every crop is fitted to the grid
+        def crops(photo):
+            if self.options.get("arucoMarkers"):  # such a sheet has no ring markers
+                yield from self.aruco_crops(photo)
+                self.trusted_crop = False
+                yield from self.frame_crops(photo)
+                return
+            yield from self.frame_crops(photo)
+            yield self.apply_regular_filter(photo.copy(), file_path)
+            yield self.apply_global_filter(photo)
+
+        # upright first; a sheet photographed upside down fits no crop that way
+        for photo in (clean_image, cv2.rotate(clean_image, cv2.ROTATE_180)):
+            best, best_fit = None, -1
+            self.trusted_crop = False
+            for crop in crops(photo):
+                if crop is None:
+                    continue
+                fitted, score, moved, edge = self.image_instance_ops.fit_to_grid(crop)
+                if (
+                    self.trusted_crop
+                    and score >= ARUCO_MIN_GRID_SCORE
+                    and moved <= ARUCO_MAX_GRID_MOVE
+                ):
+                    return fitted
+                if (
+                    score < MIN_GRID_SCORE
+                    or moved > MAX_GRID_MOVE
+                    or edge < MIN_GRID_EDGE
+                ):
+                    continue
+                fit = score - GRID_OFFSET_COST * moved
+                if fit >= GOOD_GRID_SCORE:
+                    return fitted
+                if fit > best_fit:
+                    best, best_fit = fitted, fit
+            if best is not None:
+                return best
+        logger.error(f"Error: no crop fits the template grid for: {file_path}")
+        return None
+
+    def apply_global_filter(self, image):
+        """Markers searched over the whole photo, wherever the sheet lies in it"""
+        centres = self.find_markers_global(image)
+        if centres is None:
+            return None
+        return ImageUtils.four_point_transform(image, centres)
+
+    def find_markers_global(self, image):
+        """Best 4 marker matches anywhere that make a page seen in perspective.
+        Returns 4 centres (tl, tr, bl, br) or None."""
+        h, w = image.shape[:2]
+        marker = self.marker_plain
+        flat = ImageUtils.illumination_normalize(image, max(marker.shape) + 2)
+        lo, hi = MARKER_FALLBACK_SCALE_RANGE
+        scales = np.arange(
+            lo, hi + MARKER_FALLBACK_SCALE_STEP / 2, MARKER_FALLBACK_SCALE_STEP
         )
-        return self.apply_fallback_filter(clean_image, file_path)
+        candidates = self.marker_candidates(
+            flat,
+            [(0, 0, w, h)],
+            scales,
+            MARKER_GLOBAL_PEAKS_PER_SCALE,
+            MARKER_GLOBAL_CANDIDATES,
+        )[0]
+        best, best_score = None, MARKER_GLOBAL_MEAN_SCORE
+        for combo in itertools.combinations(candidates, 4):
+            points = np.array([c[1] for c in combo], dtype="float32")
+            sums, diffs = points.sum(axis=1), points[:, 1] - points[:, 0]
+            order = [sums.argmin(), diffs.argmin(), diffs.argmax(), sums.argmax()]
+            if len(set(order)) < 4:
+                continue
+            combo = [combo[k] for k in order]  # tl, tr, bl, br
+            score = np.mean([c[0] for c in combo])
+            if score > best_score and self.is_perspective_page(combo, w):
+                best, best_score = combo, score
+        if best is None:
+            return None
+        return np.array([c[1] for c in best], dtype="float32")
+
+    def is_perspective_page(self, combo, image_width):
+        """4 candidates (tl, tr, bl, br) as a page photographed at an angle: the far
+        edge is shorter and its markers smaller, so each marker is only compared
+        with the edge it sits on."""
+        points = np.array([c[1] for c in combo], dtype="float32")
+        if not ImageUtils.is_valid_quad(
+            points, max_cosine=MARKER_FALLBACK_MAX_COSINE, side_ratio=(0.4, 2.5)
+        ):
+            return False
+        top = np.linalg.norm(points[0] - points[1])
+        bottom = np.linalg.norm(points[2] - points[3])
+        if min(top, bottom) < 0.15 * image_width:
+            return False
+        ratio = self.options.get("sheetToMarkerWidthRatio")
+        if ratio:
+            for candidate, edge in zip(combo, (top, top, bottom, bottom)):
+                size = candidate[2] * self.marker_plain.shape[1] * float(ratio) / edge
+                if not (
+                    1 / MARKER_GLOBAL_SIZE_TOLERANCE
+                    < size
+                    < MARKER_GLOBAL_SIZE_TOLERANCE
+                ):
+                    return False
+        return True
+
+    def frame_crops(self, image):
+        """Crops from the ruled table frame instead of the markers (tableFrame
+        option: its corners in page coordinates). For sheets whose markers were cut
+        off by the printer or are hidden."""
+        frame = self.options.get("tableFrame")
+        if not frame:
+            return
+        size = tuple(self.image_instance_ops.template.page_dimensions)
+        for polygon in table_polygons(image, vertices=len(frame)):
+            matrix, _ = cv2.findHomography(polygon, np.float32(frame))
+            if matrix is not None:
+                yield cv2.warpPerspective(image, matrix, size)
+
+    def aruco_crops(self, image):
+        """Crops from ArUco markers (arucoMarkers option: x, y, width, height of
+        marker 0, 1, ... in page coordinates). Any two will do, more are better: with
+        nearly all of them the bend of a curled or folded page is taken out too."""
+        boxes = self.options["arucoMarkers"]
+        found = find_aruco(image, len(boxes))
+        if len(found) < 2:
+            return
+        self.trusted_crop = len(found) >= ARUCO_MIN_TO_TRUST
+        seen = np.concatenate([found[k] for k in found])
+        page = np.float32(
+            [
+                corner
+                for x, y, w, h in (boxes[k] for k in found)
+                for corner in ((x, y), (x + w, y), (x + w, y + h), (x, y + h))
+            ]
+        )
+        matrix, _ = cv2.findHomography(seen, page, cv2.RANSAC, ARUCO_RANSAC_ERROR)
+        if matrix is None:
+            return
+        width, height = self.image_instance_ops.template.page_dimensions
+        flat = cv2.warpPerspective(image, matrix, (width, height))
+        if len(found) >= ARUCO_MIN_FOR_BEND:
+
+            def terms(x, y):
+                x, y = x / width, y / height
+                return np.stack([np.ones_like(x), x, y, x * y, x * x, y * y], -1)
+
+            error = cv2.perspectiveTransform(seen[None], matrix)[0] - page
+            fit = np.linalg.lstsq(terms(page[:, 0], page[:, 1]), error, rcond=None)[0]
+            y, x = np.mgrid[0:height, 0:width].astype(np.float32)
+            bend = (terms(x, y) @ fit).astype(np.float32)
+            yield cv2.remap(
+                flat,
+                x + bend[..., 0],
+                y + bend[..., 1],
+                cv2.INTER_LINEAR,
+                borderMode=cv2.BORDER_REPLICATE,
+            )
+        yield flat
 
     def apply_regular_filter(self, image, file_path):
         config = self.tuning_config
@@ -368,7 +569,14 @@ class CropOnMarkers(ImagePreprocessor):
         )
         return np.array([c[1] for c in best], dtype="float32")
 
-    def marker_candidates(self, flat, quads, scales):
+    def marker_candidates(
+        self,
+        flat,
+        quads,
+        scales,
+        peaks_per_scale=MARKER_FALLBACK_PEAKS_PER_SCALE,
+        keep=MARKER_FALLBACK_CANDIDATES_PER_QUAD,
+    ):
         """Per quadrant, the best (score, centre, scale) peaks over all scales,
         at least one marker apart from each other."""
         marker = self.marker_plain
@@ -384,7 +592,7 @@ class CropOnMarkers(ImagePreprocessor):
                 res = cv2.matchTemplate(
                     flat[y0:y1, x0:x1], template, cv2.TM_CCOEFF_NORMED
                 )
-                for _ in range(MARKER_FALLBACK_PEAKS_PER_SCALE):
+                for _ in range(peaks_per_scale):
                     _min, score, _min_loc, (px, py) = cv2.minMaxLoc(res)
                     if score < self.min_matching_threshold:
                         break
@@ -410,7 +618,7 @@ class CropOnMarkers(ImagePreprocessor):
                     for u in unique
                 ):
                     unique.append(c)
-            kept.append(unique[:MARKER_FALLBACK_CANDIDATES_PER_QUAD])
+            kept.append(unique[:keep])
         return kept
 
     def marker_size_ratio(self, marker_width, points):

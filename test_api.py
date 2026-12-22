@@ -11,6 +11,7 @@ Two kinds of tests live here:
     Directory mode is disabled unless OMR_ALLOWED_DIR is set on the server.
 """
 
+import importlib.util
 import io
 import json
 import logging
@@ -18,6 +19,7 @@ import os
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import zlib
@@ -1456,3 +1458,67 @@ def test_core_resets_confidence_when_read_fails(monkeypatch):
     with pytest.raises(RuntimeError):
         ops.read_omr_response(template, processed, "b.png")
     assert ops.last_field_confidence == {} and ops.last_review_queue == []
+
+
+def test_request_config_does_not_leak_into_defaults():
+    from src.api_adapter import _prepare_config
+    from src.defaults import CONFIG_DEFAULTS
+
+    before = CONFIG_DEFAULTS.threshold_params.GAMMA_LOW
+    _prepare_config({"threshold_params": {"GAMMA_LOW": 0.1}}, False)
+    assert CONFIG_DEFAULTS.threshold_params.GAMMA_LOW == before
+    assert _prepare_config(None, False).threshold_params.GAMMA_LOW == before
+
+
+# The second printed sheet (ArUco markers), read without naming a template
+@pytest.fixture(scope="module")
+def v2_sheet():
+    if not shutil.which("rsvg-convert"):
+        pytest.skip("rsvg-convert missing")
+    path = Path("samples/edge_cases/tyt_v2/make_form.py")
+    spec = importlib.util.spec_from_file_location("make_form", path)
+    make_form = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(make_form)
+    make_form.check()
+    svg, template = make_form.build()
+    with open("api/defaults/template_v2.json", "rb") as f:
+        assert json.load(f) == template, "run make_form.py: print and template differ"
+    png = subprocess.run(
+        ["rsvg-convert", "-w", "1240"], input=svg.encode(), capture_output=True, check=True
+    ).stdout
+    sheet = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_GRAYSCALE)
+    return sheet, template, make_form.bubble_centres(template)
+
+
+@pytest.mark.parametrize("hidden", [0, 5])
+def test_v2_sheet_is_recognised_and_read(client, v2_sheet, hidden):
+    sheet, template, centres = v2_sheet
+    sheet, blocks = sheet.copy(), template["fieldBlocks"]
+    codes = {"phone": "5301234567", "kurum": "000454", "exam": "0011"}
+    marks = {f"{k}{i + 1}": d for k, v in codes.items() for i, d in enumerate(v)}
+    for q in range(160):
+        marks[f"q{q + 1}"] = ["A", "B", "C", "D", "E", ""][(q * 3 + q // 40) % 6]
+    for label, value in marks.items():
+        if value:
+            x, y = centres[label][value]
+            cv2.circle(sheet, (round(x), round(y)), 11, 70, -1)
+    expected = {k: v for k, v in marks.items() if k[0] == "q"} | {
+        "PhoneNumber": codes["phone"],
+        "KurumNo": codes["kurum"],
+        "ExamNo": codes["exam"],
+    }
+    markers = template["preProcessors"][0]["options"]["arucoMarkers"]
+    for x, y, w, h in markers[:hidden]:  # a finger or a clipped print
+        cv2.rectangle(sheet, (int(x), int(y)), (int(x + w), int(y + h)), 255, -1)
+
+    matrix = cv2.getPerspectiveTransform(
+        np.float32([[0, 0], [1240, 0], [1240, 1754], [0, 1754]]),
+        np.float32([[130, 330], [950, 300], [990, 1530], [90, 1500]]),
+    )
+    photo = cv2.warpPerspective(sheet, matrix, (1080, 1920), borderValue=90)
+    photo = cv2.GaussianBlur(photo, (0, 0), 0.8)
+    data = cv2.imencode(".png", photo)[1].tobytes()
+    body = _post(client, {"image": _image(data), "include_aligned": "true"}).get_json()
+    assert body["status"] == "success", body
+    assert body["field_blocks"] == blocks
+    assert body["response"] == expected

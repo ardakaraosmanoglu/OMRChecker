@@ -50,6 +50,10 @@ outputs/*
 # Temporary uploads (will be created at runtime)
 api/temp_uploads/*
 
+# Test photos (personal data)
+optik-forms/
+datasets/
+
 # Sample files
 samples/
 

@@ -27,6 +27,7 @@ class Template:
     def __init__(self, template_path, tuning_config):
         self.path = template_path
         self.image_instance_ops = ImageInstanceOps(tuning_config)
+        self.image_instance_ops.template = self
 
         json_object = open_template_with_defaults(template_path)
         (
@@ -233,6 +234,7 @@ class Template:
         # Set path to None or a temporary value
         instance.path = Path(relative_dir) if relative_dir else Path.cwd()
         instance.image_instance_ops = ImageInstanceOps(tuning_config)
+        instance.image_instance_ops.template = instance
 
         # Merge with defaults
         from src.utils.parsing import OVERRIDE_MERGER

@@ -41,7 +41,7 @@ FLAG_LOW = "low_confidence"
 # ponytail: prefix matching on adapter text; lasting fix is the adapter returning
 # ``error_code`` itself (wave 2).
 _ADAPTER_ERRORS = (
-    ("Preprocessing failed", "marker_not_found", "Corner markers not found in image"),
+    ("Preprocessing failed", "marker_not_found", "Sheet not found in image"),
     ("Failed to decode image", "invalid_image", "Image could not be decoded"),
 )
 _KNOWN_CODES = {code for _, code, _ in _ADAPTER_ERRORS}

@@ -143,6 +143,21 @@ def create_app(config=None):
         """Serve the single-file web client from the API's own origin"""
         return send_from_directory(WEB_DIR, "index.html")
 
+    @app.route("/test")
+    def test_page():
+        """Upload one photo, see the marked sheet next to the answers read"""
+        return send_from_directory(WEB_DIR, "test.html")
+
+    @app.route("/bulk")
+    def bulk_page():
+        """Upload many photos, download all answers as one JSON file"""
+        return send_from_directory(WEB_DIR, "bulk.html")
+
+    @app.route("/test.css")
+    def test_css():
+        """Tailwind build of the test page (source: web/test.src.css)"""
+        return send_from_directory(WEB_DIR, "test.css")
+
     @app.route("/api/health")
     def health():
         """Health check endpoint"""

@@ -1,5 +1,62 @@
 # Accuracy benchmark
 
+## 0. Real user photos (grid alignment), newest result
+
+Status: **on an independent test split, 96.9% of questions end to end and 99.9% on
+the sheets the pipeline accepts.** The labels were written by visual agents and are
+**not verified by a person**; a second model re-read 360 questions blind and
+disagreed on none, which is not a human check. The 99% goal is met only for accepted
+sheets; about one sheet in ten of the hard photos is still rejected.
+
+Data: 3141 phone photos sent by real users (`optik-forms/`, git-ignored, personal
+data). 100 were drawn at random and labelled blind (`outputs/realforms/`, git-ignored):
+86 complete TYT sheets, 5 partly visible, 9 other forms or non-sheets. Split by a
+hash of the file name: dev / calibration / test.
+
+| | questions | original | now |
+| --- | --- | --- | --- |
+| dev + calibration (53 sheets, tuned on) | 8443 | 81.3% | 91.8% |
+| **test (33 sheets, not tuned on)** | 5269 | 85.0% | **96.9%** |
+| test, accepted sheets only (32) | 5110 | 95.7% | 99.90% (5 wrong) |
+| test, wrong and not queued for review | | 182 | 3 |
+| test, non-sheets rejected | | 4/5 | 5/5 |
+
+- End to end counts a rejected sheet as 160 wrong answers. Rejected: 4 of 53
+  (hand-held curved, crumpled, folded, small with cut-off markers) and 1 of 33 (dark).
+- 95% interval of the test figure, resampled by sheet: about 91-100%. 33 sheets show a
+  large gain; they do not pin down the rejection rate (1/33: 0.1-16%).
+- The dev + calibration figure is in-sample: reading constants and the crop limits
+  (`src/constants/image_processing.py`, `src/grid_align.py`) were set on those sheets.
+- The test split was scored after the code was frozen, then five review fixes followed
+  (opt-in per template, upside-down retry, review flags for slipped blocks and glare,
+  two crash/leak fixes). None was tuned on test sheets and the answers on the test
+  split did not change, but the split is no longer untouched.
+- Phone, exam and institution numbers were not labelled: no figure for them.
+- Measured with Python 3.12, numpy 2.5, OpenCV 5.1. **Python 3.14 with numpy 2.2.6
+  miscomputes array expressions inside functions: do not run the pipeline on it.**
+
+What changed (`src/grid_align.py`, on for templates whose `CropOnMarkers` has a
+`tableFrame`):
+
+- Crop candidates from the table frame, the markers and a whole-photo marker search,
+  each fitted to the printed bubble grid; the best fit wins, a bad fit is rejected.
+- The crop is re-warped through all bubbles (homography, then a smooth bend for curved
+  paper), then every question row is placed on its printed circles.
+- A bubble is read as the fill of the disk inside its outline with the lighting
+  divided out, against one threshold per sheet.
+- Blocks whose rows may have slipped and blank rows with glare go to manual review.
+
+Reproduce (private data needed):
+
+    python3 -m src.tests.benchmark.real_forms run --tag now --only-labelled
+    python3 -m src.tests.benchmark.real_forms score --tag now --split test
+
+Open: the rejected-but-readable sheets (curved and crumpled paper), glare that hides
+a mark completely, human verification of the labels, other sheet designs (the crop
+limits are fitted to this one).
+
+The sections below describe the earlier 26-page benchmark and are kept for history.
+
 Status: **98% target not met.** Best measured phone-photo accuracy is 86.3% of fields
 (API defaults); document scans are at 100% on a 5-page set. Every number below was
 computed against labels written by a visual agent and **not verified by a person**, so

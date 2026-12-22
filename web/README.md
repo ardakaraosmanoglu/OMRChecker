@@ -166,6 +166,7 @@ Fields:
 - config (optional): config.json file
 - marker (optional): marker image file
 - include_image (optional): "true" or "false"
+- include_aligned (optional, single image only): "true" adds `aligned_image`, the cropped photo without drawings, and `field_blocks`, where each question lies on it
 - auto_align (optional): "true" or "false"
 ```
 

@@ -328,9 +328,7 @@ def get_default_config():
             "processing_height": 1754,
             "processing_width": 1240,
         },
-        # Phone photos: tuned on samples/edge_cases (mobile accuracy 78.7% -> 86.2%)
-        # with MIN_JUMP 10 / CONFIDENT_SURPLUS 5. ponytail: 26 pages with provisional
-        # labels, re-tune once human-verified labels exist.
+        # Only used by templates without grid alignment (legacy intensity jumps)
         "threshold_params": {"MIN_JUMP": 8, "CONFIDENT_SURPLUS": 15},
         "outputs": {
             "filter_out_multimarked_files": False,

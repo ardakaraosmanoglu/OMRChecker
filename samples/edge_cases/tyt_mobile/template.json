@@ -23,7 +23,29 @@
       "name": "CropOnMarkers",
       "options": {
         "relativePath": "omr_marker.jpg",
-        "sheetToMarkerWidthRatio": 17
+        "sheetToMarkerWidthRatio": 17,
+        "tableFrame": [
+          [
+            26,
+            53
+          ],
+          [
+            486,
+            54
+          ],
+          [
+            1218,
+            396
+          ],
+          [
+            1219,
+            1680
+          ],
+          [
+            19,
+            1680
+          ]
+        ]
       }
     }
   ],

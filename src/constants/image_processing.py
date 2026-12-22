@@ -65,6 +65,41 @@ MARKER_FALLBACK_RATIO_TOLERANCE = 1.3
 # search radius for an estimated 4th marker, relative to the quad diagonal
 MARKER_FALLBACK_MAX_DEFECT = 0.1
 MARKER_FALLBACK_MIN_AREA_RATIO = 0.1
+# whole-photo marker search (no quadrants)
+MARKER_GLOBAL_PEAKS_PER_SCALE = 8
+MARKER_GLOBAL_CANDIDATES = 12
+MARKER_GLOBAL_MEAN_SCORE = 0.45
+# marker width against (its page edge / sheetToMarkerWidthRatio)
+MARKER_GLOBAL_SIZE_TOLERANCE = 1.8
+# Fit of a crop to the template grid (grid_align.fit_to_grid): score = mean
+# printed-circle response under the grid, moved = mean distance (px, x + y) the
+# strips still move after the crop was fitted, edge = weakest end strip of a block
+# against the block's median. A crop scoring below MIN, moving more than MAX or
+# with an edge under MIN_GRID_EDGE is rejected; the others rank by
+# score - GRID_OFFSET_COST * moved, and at GOOD no other crop is tried.
+# ponytail: read off real phone photos (src/tests/benchmark/real_forms.py, dev and
+# calibration splits). Score: non-sheets <= 0.013, sheets mostly > 0.1, gap around
+# 0.05 (628 photos). Moved: 49 labelled sheets read right all moved <= 5.5, the 4
+# read wrong (curved, crumpled, cut-off crops) moved >= 6.9. One sheet design;
+# re-check both for a design with sparser bubbles or another row pitch.
+MIN_GRID_SCORE = 0.05
+GOOD_GRID_SCORE = 0.1
+GRID_OFFSET_COST = 0.004
+MAX_GRID_MOVE = 6
+# the 4 misread sheets of that set had an edge <= 0.2, the 49 others >= 0.34
+MIN_GRID_EDGE = 0.27
+
+# ArUco sheet markers. Measured on synthetic photos only (blur, folds, clipped print);
+# re-check on photos of the printed sheet.
+ARUCO_SHARPEN_SIGMAS = (0, 3, 6)  # 0: as is
+ARUCO_RANSAC_ERROR = 12.0  # px on the page; a bent page is well off a plane
+ARUCO_MIN_FOR_BEND = 7  # markers; the bend has 6 unknowns per axis
+# With this many markers the crop is known to a fraction of a row, so it need not prove
+# itself by strong circles (orange, blurred ones score 0.04-0.05): it only must not move
+ARUCO_MIN_TO_TRUST = 4
+ARUCO_MIN_GRID_SCORE = 0.03
+ARUCO_MAX_GRID_MOVE = 3
+ARUCO_MIN_TO_CHOOSE = 3  # different markers that tell this sheet from the first one
 
 # FeatureBasedAlignment constants
 DEFAULT_MAX_FEATURES = 500

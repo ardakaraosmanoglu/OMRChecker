@@ -96,6 +96,31 @@ TEMPLATE_SCHEMA = {
                                         "min_matching_threshold": {"type": "number"},
                                         "relativePath": {"type": "string"},
                                         "sheetToMarkerWidthRatio": {"type": "number"},
+                                        # corners (page coordinates, clockwise from
+                                        # top-left) of the largest ruled box
+                                        "tableFrame": {
+                                            "type": "array",
+                                            "minItems": 4,
+                                            "maxItems": 12,
+                                            "uniqueItems": True,
+                                            "items": two_positive_numbers,
+                                        },
+                                        # x, y, width, height (page coordinates)
+                                        # of ArUco marker 0, 1, 2, ...
+                                        "arucoMarkers": {
+                                            "type": "array",
+                                            "minItems": 4,
+                                            "maxItems": 50,
+                                            "items": {
+                                                "type": "array",
+                                                "prefixItems": [
+                                                    {"type": "number", "minimum": 0}
+                                                ]
+                                                * 4,
+                                                "minItems": 4,
+                                                "maxItems": 4,
+                                            },
+                                        },
                                     },
                                     "required": ["relativePath"],
                                 }

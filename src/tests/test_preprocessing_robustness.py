@@ -32,7 +32,12 @@ def config():
 
 
 def make_processor(cls, config, options, relative_dir):
-    ops = SimpleNamespace(tuning_config=config, append_save_img=lambda *_: None)
+    ops = SimpleNamespace(
+        tuning_config=config,
+        append_save_img=lambda *_: None,
+        fit_to_grid=lambda *_: None,  # grid alignment off
+        template=None,
+    )
     return cls(options=options, relative_dir=relative_dir, image_instance_ops=ops)
 
 

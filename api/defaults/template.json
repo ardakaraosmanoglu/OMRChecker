@@ -23,7 +23,29 @@
       "name": "CropOnMarkers",
       "options": {
         "relativePath": "omr_marker.jpg",
-        "sheetToMarkerWidthRatio": 17
+        "sheetToMarkerWidthRatio": 17,
+        "tableFrame": [
+          [
+            26,
+            53
+          ],
+          [
+            486,
+            54
+          ],
+          [
+            1218,
+            396
+          ],
+          [
+            1219,
+            1680
+          ],
+          [
+            19,
+            1680
+          ]
+        ]
       }
     }
   ],
@@ -41,7 +63,18 @@
       ]
     },
     "ExamNo": {
-      "bubbleValues": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"],
+      "bubbleValues": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9"
+      ],
       "direction": "horizontal",
       "fieldLabels": [
         "examNo"
@@ -54,7 +87,18 @@
       ]
     },
     "KurumNo": {
-      "bubbleValues": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"],
+      "bubbleValues": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9"
+      ],
       "direction": "horizontal",
       "fieldLabels": [
         "kurumNo"

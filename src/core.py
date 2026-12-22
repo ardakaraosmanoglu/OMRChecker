@@ -22,6 +22,15 @@ from src.constants.common import (
     LOW_CONFIDENCE_THRESHOLD,
     TEXT_SIZE,
 )
+from src.grid_align import (
+    GLARE_MARGIN,
+    align_template,
+    faint_marks,
+    fill_map,
+    fit_to_grid,
+    sheet_threshold,
+    slipped,
+)
 from src.logger import logger
 from src.utils.image import CLAHE_HELPER, ImageUtils
 from src.utils.interaction import InteractionUtils
@@ -101,6 +110,17 @@ class ImageInstanceOps:
         # the labels that need manual review (status != ok)
         self.last_field_confidence = {}
         self.last_review_queue = []
+        # set by the Template that owns this instance, so its pre-processors can
+        # rate a crop against the grid it has to fit
+        self.template = None
+
+    def fit_to_grid(self, image):
+        """(image, score, moved, edge) of a cropped sheet fitted to the grid, see
+        grid_align.fit_to_grid. None when grid alignment is off: nothing to fit."""
+        if self.template is None or not self.tuning_config.alignment_params.grid_align:
+            return None
+        width, height = self.template.page_dimensions
+        return fit_to_grid(ImageUtils.resize_util(image, width, height), self.template)
 
     def apply_preprocessors(self, file_path, in_omr, template):
         tuning_config = self.tuning_config
@@ -130,6 +150,12 @@ class ImageInstanceOps:
             )
             if img.max() > img.min():
                 img = ImageUtils.normalize_util(img)
+            # per question strip (dx, dy) onto the printed bubbles; empty = template
+            strip_offsets, fill_maps = {}, {}
+            slipped_blocks = set()
+            if config.alignment_params.grid_align:
+                strip_offsets, _ = align_template(img, template)
+                slipped_blocks = slipped(template, strip_offsets)
             # Processing copies
             transp_layer = img.copy()
             final_marked = img.copy()
@@ -295,9 +321,25 @@ class ImageInstanceOps:
                 q_std_vals = []
                 for field_block_bubbles in field_block.traverse_bubbles:
                     q_strip_vals = []
+                    dx, dy = strip_offsets.get(field_block_bubbles[0].field_label, (0, 0))
                     for pt in field_block_bubbles:
                         # shifted
-                        x, y = (pt.x + field_block.shift, pt.y)
+                        x, y = (pt.x + field_block.shift + dx, pt.y + dy)
+                        if strip_offsets:
+                            # lighting-free fill of the disk inside the outline
+                            radius = min(box_w, box_h) / 2
+                            if radius not in fill_maps:
+                                fill_maps[radius] = fill_map(img, radius)
+                            fills = fill_maps[radius]
+                            q_strip_vals.append(
+                                float(
+                                    fills[
+                                        min(max(y + box_h // 2, 0), fills.shape[0] - 1),
+                                        min(max(x + box_w // 2, 0), fills.shape[1] - 1),
+                                    ]
+                                )
+                            )
+                            continue
                         rect = [y, y + box_h, x, x + box_w]
                         q_strip_vals.append(
                             cv2.mean(img[rect[0] : rect[1], rect[2] : rect[3]])[0]
@@ -325,6 +367,18 @@ class ImageInstanceOps:
             # to support show_image_level
             # , "Mean Intensity Histogram",plot_show=True, sort_in_plot=True)
             global_thr, _, _ = self.get_global_threshold(all_q_vals, looseness=4)
+            grid_thr = sheet_threshold(all_q_vals) if strip_offsets else None
+            empty_fill = np.median(all_q_vals) if strip_offsets else None
+            if strip_offsets:
+                faint, faint_review = faint_marks(
+                    all_q_strip_arrs,
+                    [
+                        [bubble.field_value for bubble in strip]
+                        for field_block in template.field_blocks
+                        for strip in field_block.traverse_bubbles
+                    ],
+                    grid_thr,
+                )
 
             logger.info(
                 f"Thresholding: \tglobal_thr: {round(global_thr, 2)} \tglobal_std_THR: {round(global_std_thresh, 2)}\t{'(Looks like a Xeroxed OMR)' if (global_thr == 255) else ''}"
@@ -361,6 +415,24 @@ class ImageInstanceOps:
                         f"Mean Intensity Histogram for {key}.{field_block_bubbles[0].field_label}.{block_q_strip_no}",
                         config.outputs.show_image_level >= 6,
                     )
+                    if strip_offsets:
+                        # fills are comparable across the sheet: one threshold.
+                        # Manual review for what the fill alone cannot settle:
+                        # a block whose rows may have slipped, a light mark that
+                        # could be an erased one, and a blank row with a bubble far
+                        # brighter than an empty one (pencil glare hides the mark
+                        # and the printed letter alike)
+                        strip_fills = all_q_strip_arrs[total_q_strip_no]
+                        per_q_strip_threshold = grid_thr
+                        faint_bubbles = faint[total_q_strip_no]
+                        strip_low_conf = (
+                            field_block.name in slipped_blocks
+                            or faint_review[total_q_strip_no]
+                            or (
+                                min(strip_fills) >= grid_thr
+                                and max(strip_fills) > empty_fill + GLARE_MARGIN
+                            )
+                        )
                     # print(field_block_bubbles[0].field_label,key,block_q_strip_no, "THR: ",
                     #   round(per_q_strip_threshold,2))
                     per_omr_threshold_avg += per_q_strip_threshold
@@ -378,10 +450,13 @@ class ImageInstanceOps:
                     # TODO: get rid of total_q_box_no
                     detected_bubbles = []
                     bubble_stats = []
-                    for bubble in field_block_bubbles:
+                    dx, dy = strip_offsets.get(field_block_bubbles[0].field_label, (0, 0))
+                    for k, bubble in enumerate(field_block_bubbles):
                         bubble_value = all_q_vals[total_q_box_no]
-                        bubble_is_marked = per_q_strip_threshold > bubble_value
-                        x, y = bubble.x + field_block.shift, bubble.y
+                        bubble_is_marked = per_q_strip_threshold > bubble_value or (
+                            strip_offsets and k in faint_bubbles
+                        )
+                        x, y = bubble.x + field_block.shift + dx, bubble.y + dy
                         bubble_stats.append(
                             {
                                 "value": bubble.field_value,

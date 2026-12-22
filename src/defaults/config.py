@@ -19,6 +19,8 @@ CONFIG_DEFAULTS = DotMap(
         "alignment_params": {
             # Note: 'auto_align' enables automatic template alignment, use if the scans show slight misalignments.
             "auto_align": False,
+            # moves every question row onto its printed bubbles (curved phone photos)
+            "grid_align": False,
             "match_col": 5,
             "max_steps": 20,
             "stride": 1,

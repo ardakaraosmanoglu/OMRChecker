@@ -108,6 +108,7 @@ def _process_file_upload():
 
     # Options first: cheap to reject before any decoding work
     include_image = parse_bool(request.form.get("include_image"), "include_image")
+    include_aligned = parse_bool(request.form.get("include_aligned"), "include_aligned")
     auto_align = parse_bool(request.form.get("auto_align"), "auto_align")
 
     images_data, file_names = [], []
@@ -120,6 +121,14 @@ def _process_file_upload():
     template_data = _read_json_part(
         "template", "template", "template.json", "template", True
     )
+    # Without a template of its own a request may hold either printed sheet: photos
+    # that show the ArUco markers of the second one are read with its template
+    aruco_template_data = None
+    if "template" not in request.files and "template" not in request.form:
+        aruco_template_path = os.path.join(DEFAULTS_DIR, "template_v2.json")
+        if os.path.exists(aruco_template_path):
+            with open(aruco_template_path, "rb") as f:
+                aruco_template_data = load_json_bytes(f.read(), "template")
     template_check = validate_template_json(template_data, return_details=True)
     if not template_check["valid"]:
         raise ApiError(
@@ -159,7 +168,9 @@ def _process_file_upload():
             marker_data=marker_data,
             file_name=file_names[0],
             include_image=include_image,
+            include_aligned=include_aligned,
             auto_align=auto_align,
+            aruco_template_data=aruco_template_data,
         )
     else:
         result = process_omr_batch(
@@ -170,6 +181,7 @@ def _process_file_upload():
             marker_data=marker_data,
             include_images=include_image,
             auto_align=auto_align,
+            aruco_template_data=aruco_template_data,
         )
 
     return annotate_review(result, template_data)

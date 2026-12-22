@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Toplu optik okuma</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/test.css">
+</head>
+<body class="flex min-h-dvh flex-col bg-desk font-sans text-sm text-graphite">
+
+<header class="sticky top-0 z-10 flex flex-wrap items-center gap-x-5 gap-y-2 bg-paper px-5 py-3">
+  <h1 class="text-lg font-semibold">Toplu optik okuma</h1>
+  <p id="status" role="status" aria-live="polite" class="min-w-0 flex-1 text-faded">JPG veya PNG dosyaları seçin.</p>
+  <label class="flex items-center gap-2 text-faded">Sınav türü
+    <select id="exam" class="rounded-md border border-rule bg-paper px-2 py-2 text-graphite">
+      <option value="">Dosya adından (yoksa TYT)</option>
+      <option>TYT</option>
+      <option>AYT</option>
+    </select>
+  </label>
+  <label class="cursor-pointer rounded-md border border-pen px-4 py-2 font-semibold text-pen has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-pen has-disabled:cursor-wait has-disabled:opacity-60">
+    Klasör seç <input id="folder" type="file" webkitdirectory class="sr-only">
+  </label>
+  <label class="cursor-pointer rounded-md bg-pen px-4 py-2 font-semibold text-white has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-pen has-disabled:cursor-wait has-disabled:opacity-60">
+    Fotoğraf seç <input id="files" type="file" accept="image/jpeg,image/png" multiple class="sr-only">
+  </label>
+  <button id="save" type="button" disabled class="cursor-pointer rounded-md bg-graphite px-4 py-2 font-semibold text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen disabled:cursor-default disabled:opacity-40">JSON indir</button>
+</header>
+<progress id="bar" hidden value="0" class="h-1.5 w-full accent-pen"></progress>
+
+<main class="flex-1 p-4">
+  <p id="empty" class="rounded-2xl border-2 border-dashed border-faded/50 p-12 text-center text-lg">Fotoğrafları buraya bırakın ya da yukarıdan seçin.</p>
+  <div id="result" hidden class="overflow-x-auto rounded-lg bg-paper">
+    <table class="w-full text-left tabular-nums">
+      <thead class="border-b border-rule text-faded">
+        <tr>
+          <th class="px-3 py-2 font-medium">Form</th><th class="px-3 py-2 font-medium">Durum</th>
+          <th class="px-3 py-2 font-medium">Telefon</th><th class="px-3 py-2 font-medium">Kurum</th>
+          <th class="px-3 py-2 font-medium">Sınav</th><th class="px-3 py-2 font-medium">İşaretli</th>
+          <th class="px-3 py-2 font-medium">Boş</th><th class="px-3 py-2 font-medium">Çift</th>
+          <th class="px-3 py-2 font-medium">Kontrol önerilen</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+</main>
+
+<script>
+const LENGTHS = { TYT: [40, 20, 40, 20], AYT: [40, 40, 40, 40] };
+const ERRORS = { marker_not_found: "Form bulunamadı", invalid_image: "Dosya açılamadı" };
+const PARALLEL = 4;
+const $ = (id) => document.getElementById(id);
+let output = {}, busy = false;
+
+// One character per printed column, so a missed digit does not shift the others:
+// "-" nothing read, "?" more than one mark
+function code(data, prefix, digits, field) {
+  const raw = data.raw_response;
+  if (!((prefix + "1") in raw)) return data.response[field] || null; // the first printed sheet
+  let text = "";
+  for (let i = 1; i <= digits; i++) {
+    const value = raw[prefix + i] || "-";
+    text += value.length > 1 ? "?" : value;
+  }
+  return /^-+$/.test(text) ? null : text;
+}
+
+function convert(data, exam) {
+  return {
+    phone: code(data, "phone", 10, "PhoneNumber"),
+    institution: code(data, "kurum", 6, "KurumNo"),
+    exam_no: code(data, "exam", 4, "ExamNo"),
+    first_name: null, // handwriting is not read
+    last_name: null,
+    answers: LENGTHS[exam].map((length, section) => Array.from({ length }, (_, i) =>
+      [...(data.response["q" + (section * 40 + i + 1)] || "")].sort().join("+") || "-")),
+  };
+}
+
+const EMPTY = { phone: null, institution: null, exam_no: null, first_name: null, last_name: null, answers: [] };
+
+async function read(job) {
+  const body = new FormData();
+  body.append("image", job.file);
+  try {
+    const data = await (await fetch("/api/omr/process", { method: "POST", body })).json();
+    if (data.status !== "success") throw new Error(ERRORS[data.error_code] || data.message || "Okunamadı");
+    job.form = convert(data, job.exam);
+    job.check = (data.review_queue || []).filter((key) => {
+      const n = /^q(\d+)$/.exec(key);
+      return !n || (n[1] - 1) % 40 < LENGTHS[job.exam][Math.floor((n[1] - 1) / 40)];
+    }).length;
+  } catch (error) {
+    job.error = error.message;
+    job.form = EMPTY;
+  }
+  const all = job.form.answers.flat(), blank = all.filter((v) => v === "-").length;
+  const cells = job.error
+    ? [job.id, job.error, "", "", "", "", "", "", ""]
+    : [job.id, "Okundu", job.form.phone, job.form.institution, job.form.exam_no,
+       all.length - blank, blank, all.filter((v) => v.includes("+")).length, job.check];
+  job.row.replaceChildren(...cells.map((value, i) => {
+    const td = document.createElement("td");
+    td.className = "px-3 py-1.5" + (job.error && i === 1 ? " font-semibold text-fault" : "")
+      + (i === 8 && value > 0 ? " bg-check" : "")
+      + (i > 1 && i < 5 && !job.error && /[-?]/.test(value ?? "-") ? " bg-check" : "");
+    td.textContent = value ?? "–";
+    return td;
+  }));
+}
+
+async function run(list) {
+  const files = [...list].filter((f) => /\.(jpe?g|png)$/i.test(f.name));
+  if (busy || !list.length) return;
+  if (!files.length) { $("status").textContent = "JPG veya PNG bulunamadı. PDF okunmaz."; return; }
+  busy = $("files").disabled = $("folder").disabled = $("save").disabled = true;
+  files.sort((a, b) => a.name.localeCompare(b.name, "tr", { numeric: true }));
+  const used = new Set();
+  const jobs = files.map((file) => {
+    const stem = file.name.replace(/\.[^.]+$/, "");
+    let id = stem;
+    for (let n = 2; used.has(id); n++) id = `${stem}_${n}`; // same name in two folders
+    used.add(id);
+    const exam = $("exam").value || (/(^|[^a-z])AYT([^a-z]|$)/i.test(stem) ? "AYT" : "TYT");
+    const row = document.createElement("tr");
+    row.className = "border-b border-rule/60";
+    const cell = row.insertCell();
+    cell.className = "px-3 py-1.5 text-faded";
+    cell.colSpan = 9;
+    cell.textContent = id + ": sırada";
+    return { file, id, exam, row };
+  });
+  $("rows").replaceChildren(...jobs.map((job) => job.row));
+  $("empty").hidden = true;
+  $("result").hidden = $("bar").hidden = false;
+  $("bar").max = jobs.length;
+  $("bar").value = 0;
+  const waiting = [...jobs];
+  let done = 0;
+  await Promise.all(Array.from({ length: PARALLEL }, async () => {
+    for (let job; (job = waiting.shift());) {
+      await read(job);
+      $("bar").value = ++done;
+      $("status").textContent = `${done} / ${jobs.length} okundu`;
+    }
+  }));
+  output = Object.fromEntries(jobs.map((job) => [job.id, job.form]));
+  const failed = jobs.filter((job) => job.error).length;
+  $("status").textContent = `${jobs.length - failed} form okundu` + (failed ? `, ${failed} form okunamadı.` : ".")
+    + (list.length > files.length ? ` ${list.length - files.length} dosya JPG/PNG olmadığı için atlandı.` : "");
+  $("bar").hidden = true;
+  busy = $("files").disabled = $("folder").disabled = $("save").disabled = false;
+  $("files").value = $("folder").value = "";
+}
+
+for (const id of ["files", "folder"]) $(id).addEventListener("change", (event) => run(event.target.files));
+document.addEventListener("dragover", (event) => event.preventDefault());
+document.addEventListener("drop", (event) => { event.preventDefault(); run(event.dataTransfer.files); });
+$("save").addEventListener("click", () => {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(output, null, 2) + "\n"], { type: "application/json" }));
+  link.download = "sonuc.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+});
+</script>
+</body>
+</html>
