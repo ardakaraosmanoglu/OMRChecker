@@ -13,9 +13,14 @@
         "url": {
           "raw": "http://localhost:8080/api/health",
           "protocol": "http",
-          "host": ["localhost"],
+          "host": [
+            "localhost"
+          ],
           "port": "8080",
-          "path": ["api", "health"]
+          "path": [
+            "api",
+            "health"
+          ]
         },
         "description": "Check if the API is running"
       }
@@ -31,7 +36,7 @@
             {
               "key": "template",
               "type": "file",
-              "src": "api/defaults/template.json",
+              "src": "templates/tyt_v2.json",
               "description": "Template JSON file"
             }
           ]
@@ -39,9 +44,15 @@
         "url": {
           "raw": "http://localhost:8080/api/omr/validate-template",
           "protocol": "http",
-          "host": ["localhost"],
+          "host": [
+            "localhost"
+          ],
           "port": "8080",
-          "path": ["api", "omr", "validate-template"]
+          "path": [
+            "api",
+            "omr",
+            "validate-template"
+          ]
         },
         "description": "Validate template.json structure"
       }
@@ -57,26 +68,8 @@
             {
               "key": "image",
               "type": "file",
-              "src": "",
+              "src": "fixtures/images/v2_photo.jpg",
               "description": "OMR sheet image file"
-            },
-            {
-              "key": "template",
-              "type": "file",
-              "src": "api/defaults/template.json",
-              "description": "Template configuration"
-            },
-            {
-              "key": "config",
-              "type": "file",
-              "src": "api/defaults/config.json",
-              "description": "Processing configuration (optional)"
-            },
-            {
-              "key": "marker",
-              "type": "file",
-              "src": "inputs/omr_marker.jpg",
-              "description": "Marker image (optional)"
             },
             {
               "key": "include_image",
@@ -85,19 +78,33 @@
               "description": "Include processed image in response"
             },
             {
-              "key": "auto_align",
-              "value": "false",
-              "type": "text",
-              "description": "Enable automatic alignment"
+              "key": "template",
+              "type": "file",
+              "src": "templates/tyt_v2.json",
+              "disabled": true,
+              "description": "Only for a form of your own; both TYT sheets are recognised without it"
+            },
+            {
+              "key": "marker",
+              "type": "file",
+              "src": "templates/omr_marker.jpg",
+              "disabled": true,
+              "description": "Only for a template with a corner picture of its own"
             }
           ]
         },
         "url": {
           "raw": "http://localhost:8080/api/omr/process",
           "protocol": "http",
-          "host": ["localhost"],
+          "host": [
+            "localhost"
+          ],
           "port": "8080",
-          "path": ["api", "omr", "process"]
+          "path": [
+            "api",
+            "omr",
+            "process"
+          ]
         },
         "description": "Process OMR image with file upload"
       }
@@ -114,16 +121,22 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"directory\": \"/Users/raxana/Documents/Projects/omr-beyso/OMRChecker/inputs\",\n  \"include_image\": false,\n  \"auto_align\": false\n}"
+          "raw": "{\n  \"directory\": \"class-a\",\n  \"include_image\": false\n}"
         },
         "url": {
           "raw": "http://localhost:8080/api/omr/process",
           "protocol": "http",
-          "host": ["localhost"],
+          "host": [
+            "localhost"
+          ],
           "port": "8080",
-          "path": ["api", "omr", "process"]
+          "path": [
+            "api",
+            "omr",
+            "process"
+          ]
         },
-        "description": "Process OMR images from directory path"
+        "description": "Process the pictures of a folder below OMR_ALLOWED_DIR; the folder needs a template.json"
       }
     },
     {
@@ -137,28 +150,36 @@
             {
               "key": "image",
               "type": "file",
-              "src": "",
+              "src": "fixtures/images/v2_photo.jpg",
               "description": "OMR sheet image file"
-            },
-            {
-              "key": "template",
-              "type": "file",
-              "src": "api/defaults/template.json"
             },
             {
               "key": "format",
               "value": "csv",
               "type": "text",
               "description": "Response format"
+            },
+            {
+              "key": "template",
+              "type": "file",
+              "src": "templates/tyt_v2.json",
+              "disabled": true,
+              "description": "Only for a form of your own; both TYT sheets are recognised without it"
             }
           ]
         },
         "url": {
           "raw": "http://localhost:8080/api/omr/process?format=csv",
           "protocol": "http",
-          "host": ["localhost"],
+          "host": [
+            "localhost"
+          ],
           "port": "8080",
-          "path": ["api", "omr", "process"],
+          "path": [
+            "api",
+            "omr",
+            "process"
+          ],
           "query": [
             {
               "key": "format",
@@ -181,37 +202,85 @@
             {
               "key": "image",
               "type": "file",
-              "src": "",
+              "src": "fixtures/images/v2_photo.jpg",
               "description": "First OMR image"
             },
             {
               "key": "image",
               "type": "file",
-              "src": "",
+              "src": "fixtures/images/v2_photo.jpg",
               "description": "Second OMR image"
             },
             {
               "key": "image",
               "type": "file",
-              "src": "",
+              "src": "fixtures/images/v2_photo.jpg",
               "description": "Third OMR image"
             },
             {
               "key": "template",
               "type": "file",
-              "src": "api/defaults/template.json"
+              "src": "templates/tyt_v2.json",
+              "disabled": true,
+              "description": "Only for a form of your own; both TYT sheets are recognised without it"
             }
           ]
         },
         "url": {
           "raw": "http://localhost:8080/api/omr/batch",
           "protocol": "http",
-          "host": ["localhost"],
+          "host": [
+            "localhost"
+          ],
           "port": "8080",
-          "path": ["api", "omr", "batch"]
+          "path": [
+            "api",
+            "omr",
+            "batch"
+          ]
         },
         "description": "Batch process multiple images"
       }
+    },
+    {
+      "name": "Readiness Check",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:8080/api/ready",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "8080",
+          "path": [
+            "api",
+            "ready"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "OpenAPI Description",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:8080/api/openapi.json",
+          "protocol": "http",
+          "host": [
+            "localhost"
+          ],
+          "port": "8080",
+          "path": [
+            "api",
+            "openapi.json"
+          ]
+        }
+      },
+      "response": []
     }
   ]
 }

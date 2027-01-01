@@ -1,0 +1,469 @@
+{
+ "title": "Template Validation Schema",
+ "description": "OMRChecker input template schema",
+ "type": "object",
+ "required": [
+  "bubbleDimensions",
+  "pageDimensions",
+  "preProcessors",
+  "fieldBlocks"
+ ],
+ "additionalProperties": false,
+ "properties": {
+  "bubbleDimensions": {
+   "type": "array",
+   "prefixItems": [
+    {
+     "type": "integer",
+     "minimum": 0
+    },
+    {
+     "type": "integer",
+     "minimum": 0
+    }
+   ],
+   "maxItems": 2,
+   "minItems": 2,
+   "description": "The dimensions of the overlay bubble area: [width, height]"
+  },
+  "customLabels": {
+   "description": "The customLabels contain fields that need to be joined together before generating the results sheet",
+   "type": "object",
+   "additionalProperties": {
+    "type": "array",
+    "items": {
+     "type": "string",
+     "format": "field string"
+    }
+   }
+  },
+  "outputColumns": {
+   "type": "array",
+   "items": {
+    "type": "string",
+    "format": "field string"
+   },
+   "description": "The ordered list of columns to be contained in the output csv(default order: alphabetical)"
+  },
+  "pageDimensions": {
+   "type": "array",
+   "prefixItems": [
+    {
+     "type": "integer",
+     "minimum": 0
+    },
+    {
+     "type": "integer",
+     "minimum": 0
+    }
+   ],
+   "maxItems": 2,
+   "minItems": 2,
+   "description": "The dimensions(width, height) to which the page will be resized to before applying template"
+  },
+  "preProcessors": {
+   "description": "Custom configuration values to use in the template's directory",
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "enum": [
+       "CropOnMarkers",
+       "CropPage",
+       "FeatureBasedAlignment",
+       "GaussianBlur",
+       "Levels",
+       "MedianBlur"
+      ]
+     }
+    },
+    "required": [
+     "name",
+     "options"
+    ],
+    "allOf": [
+     {
+      "if": {
+       "properties": {
+        "name": {
+         "const": "CropOnMarkers"
+        }
+       }
+      },
+      "then": {
+       "properties": {
+        "options": {
+         "allOf": [
+          {
+           "type": "object",
+           "additionalProperties": false,
+           "properties": {
+            "apply_erode_subtract": {
+             "type": "boolean"
+            },
+            "marker_rescale_range": {
+             "type": "array",
+             "prefixItems": [
+              {
+               "type": "number",
+               "minimum": 0
+              },
+              {
+               "type": "number",
+               "minimum": 0
+              }
+             ],
+             "maxItems": 2,
+             "minItems": 2
+            },
+            "marker_rescale_steps": {
+             "type": "number"
+            },
+            "max_matching_variation": {
+             "type": "number"
+            },
+            "min_matching_threshold": {
+             "type": "number"
+            },
+            "relativePath": {
+             "type": "string"
+            },
+            "sheetToMarkerWidthRatio": {
+             "type": "number"
+            },
+            "tableFrame": {
+             "type": "array",
+             "minItems": 4,
+             "maxItems": 12,
+             "uniqueItems": true,
+             "items": {
+              "type": "array",
+              "prefixItems": [
+               {
+                "type": "number",
+                "minimum": 0
+               },
+               {
+                "type": "number",
+                "minimum": 0
+               }
+              ],
+              "maxItems": 2,
+              "minItems": 2
+             }
+            },
+            "arucoMarkers": {
+             "type": "array",
+             "minItems": 4,
+             "maxItems": 50,
+             "items": {
+              "type": "array",
+              "prefixItems": [
+               {
+                "type": "number",
+                "minimum": 0
+               },
+               {
+                "type": "number",
+                "minimum": 0
+               },
+               {
+                "type": "number",
+                "minimum": 0
+               },
+               {
+                "type": "number",
+                "minimum": 0
+               }
+              ],
+              "minItems": 4,
+              "maxItems": 4
+             }
+            }
+           }
+          }
+         ],
+         "required": [
+          "relativePath"
+         ]
+        }
+       }
+      }
+     },
+     {
+      "if": {
+       "properties": {
+        "name": {
+         "const": "FeatureBasedAlignment"
+        }
+       }
+      },
+      "then": {
+       "properties": {
+        "options": {
+         "allOf": [
+          {
+           "type": "object",
+           "additionalProperties": false,
+           "properties": {
+            "2d": {
+             "type": "boolean"
+            },
+            "goodMatchPercent": {
+             "type": "number"
+            },
+            "maxFeatures": {
+             "type": "integer"
+            },
+            "reference": {
+             "type": "string"
+            }
+           }
+          }
+         ],
+         "required": [
+          "reference"
+         ]
+        }
+       }
+      }
+     },
+     {
+      "if": {
+       "properties": {
+        "name": {
+         "const": "Levels"
+        }
+       }
+      },
+      "then": {
+       "properties": {
+        "options": {
+         "type": "object",
+         "additionalProperties": false,
+         "properties": {
+          "gamma": {
+           "type": "number",
+           "minimum": 0,
+           "maximum": 1
+          },
+          "high": {
+           "type": "number",
+           "minimum": 0,
+           "maximum": 1
+          },
+          "low": {
+           "type": "number",
+           "minimum": 0,
+           "maximum": 1
+          }
+         }
+        }
+       }
+      }
+     },
+     {
+      "if": {
+       "properties": {
+        "name": {
+         "const": "MedianBlur"
+        }
+       }
+      },
+      "then": {
+       "properties": {
+        "options": {
+         "type": "object",
+         "additionalProperties": false,
+         "properties": {
+          "kSize": {
+           "type": "integer"
+          }
+         }
+        }
+       }
+      }
+     },
+     {
+      "if": {
+       "properties": {
+        "name": {
+         "const": "GaussianBlur"
+        }
+       }
+      },
+      "then": {
+       "properties": {
+        "options": {
+         "type": "object",
+         "additionalProperties": false,
+         "properties": {
+          "kSize": {
+           "type": "array",
+           "prefixItems": [
+            {
+             "type": "integer",
+             "minimum": 0
+            },
+            {
+             "type": "integer",
+             "minimum": 0
+            }
+           ],
+           "maxItems": 2,
+           "minItems": 2
+          },
+          "sigmaX": {
+           "type": "number"
+          }
+         }
+        }
+       }
+      }
+     },
+     {
+      "if": {
+       "properties": {
+        "name": {
+         "const": "CropPage"
+        }
+       }
+      },
+      "then": {
+       "properties": {
+        "options": {
+         "type": "object",
+         "additionalProperties": false,
+         "properties": {
+          "morphKernel": {
+           "type": "array",
+           "prefixItems": [
+            {
+             "type": "integer",
+             "minimum": 0
+            },
+            {
+             "type": "integer",
+             "minimum": 0
+            }
+           ],
+           "maxItems": 2,
+           "minItems": 2
+          }
+         }
+        }
+       }
+      }
+     }
+    ]
+   }
+  },
+  "fieldBlocks": {
+   "description": "The fieldBlocks denote small groups of adjacent fields",
+   "type": "object",
+   "additionalProperties": {
+    "type": "object",
+    "required": [
+     "origin",
+     "bubblesGap",
+     "labelsGap",
+     "fieldLabels"
+    ],
+    "oneOf": [
+     {
+      "required": [
+       "fieldType"
+      ]
+     },
+     {
+      "required": [
+       "bubbleValues",
+       "direction"
+      ]
+     }
+    ],
+    "properties": {
+     "bubbleDimensions": {
+      "type": "array",
+      "prefixItems": [
+       {
+        "type": "number",
+        "minimum": 0
+       },
+       {
+        "type": "number",
+        "minimum": 0
+       }
+      ],
+      "maxItems": 2,
+      "minItems": 2
+     },
+     "bubblesGap": {
+      "type": "number",
+      "minimum": 0
+     },
+     "bubbleValues": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "direction": {
+      "type": "string",
+      "enum": [
+       "horizontal",
+       "vertical"
+      ]
+     },
+     "emptyValue": {
+      "type": "string"
+     },
+     "startsWith": {
+      "type": "string"
+     },
+     "fieldLabels": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "format": "field string"
+      }
+     },
+     "labelsGap": {
+      "type": "number",
+      "minimum": 0
+     },
+     "origin": {
+      "type": "array",
+      "prefixItems": [
+       {
+        "type": "integer",
+        "minimum": 0
+       },
+       {
+        "type": "integer",
+        "minimum": 0
+       }
+      ],
+      "maxItems": 2,
+      "minItems": 2
+     },
+     "fieldType": {
+      "type": "string",
+      "enum": [
+       "QTYPE_INT",
+       "QTYPE_INT_FROM_1",
+       "QTYPE_MCQ4",
+       "QTYPE_MCQ5"
+      ]
+     }
+    }
+   }
+  },
+  "emptyValue": {
+   "description": "The value to be used in case of empty bubble detected at global level.",
+   "type": "string"
+  }
+ }
+}

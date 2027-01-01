@@ -1,0 +1,23 @@
+[package]
+name = "omr-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+omr-imaging.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest = "1"
+criterion = { version = "0.8", default-features = false }
+
+[[bench]]
+name = "read"
+harness = false

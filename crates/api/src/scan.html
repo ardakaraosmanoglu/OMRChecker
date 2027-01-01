@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Optik form oku</title>
+<link rel="icon" href="data:,">
+<style>
+:root { --ink: #1d2126; --soft: #5b636d; --line: #d5d9de; --desk: #eef0f2; --paper: #fff; --check: #ffe08a; --fault: #b3261e; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0 auto; max-width: 640px; padding: 20px 16px calc(112px + env(safe-area-inset-bottom)); background: var(--desk); color: var(--ink); font: 16px/1.45 system-ui, sans-serif; }
+h1 { margin: 0 0 4px; font-size: 24px; line-height: 1.2; }
+h2 { margin: 28px 0 8px; font-size: 18px; }
+p { margin: 0; }
+.soft { color: var(--soft); }
+#status.error { color: var(--fault); font-weight: 600; }
+#advice { margin-top: 12px; padding: 12px 16px; border-radius: 10px; background: var(--check); font-weight: 600; }
+#preview { display: block; width: 100%; max-height: 50vh; margin-top: 16px; object-fit: contain; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 16px 0 0; padding: 12px 16px; border-radius: 10px; background: var(--paper); }
+dt { color: var(--soft); }
+dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+mark { padding: 0 4px; border-radius: 4px; background: var(--check); color: inherit; }
+#checks { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+#checks li { padding: 12px; border-radius: 10px; background: var(--paper); }
+#checks p { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.crop { width: 100%; background-repeat: no-repeat; }
+#tests { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+ol { margin: 0; padding: 6px 12px; border-radius: 10px; background: var(--paper); list-style: none; }
+ol li { display: flex; justify-content: space-between; padding: 3px 6px; border-radius: 4px; font-variant-numeric: tabular-nums; }
+ol li.check { background: var(--check); }
+#sheet { display: block; width: 100%; border-radius: 10px; }
+#bar { position: fixed; inset: auto 0 0; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--paper); }
+#bar div { display: flex; gap: 10px; max-width: 608px; margin: auto; }
+label { flex: 1; display: grid; place-items: center; min-height: 56px; padding: 0 12px; border: 1px solid var(--ink); border-radius: 10px; font-weight: 600; text-align: center; cursor: pointer; }
+label.main { flex: 2; background: var(--ink); color: var(--paper); }
+label:has(:focus-visible) { outline: 3px solid #2f6fdb; outline-offset: 2px; }
+label:has(:disabled) { opacity: .5; }
+label input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+</style>
+</head>
+<body>
+<h1>Optik form oku</h1>
+<p id="status" class="soft" role="status">Formu düz bir yere koyun. Dört köşesi de görünsün, üzerine gölge düşmesin.</p>
+<p id="advice" role="alert" hidden></p>
+<img id="preview" alt="Çekilen fotoğraf" hidden>
+
+<main id="result" hidden>
+  <dl id="ids"></dl>
+  <section id="review">
+    <h2 id="reviewTitle"></h2>
+    <ul id="checks"></ul>
+  </section>
+  <h2>Cevaplar</h2>
+  <p class="soft">– boş, ? karar verilemedi, <mark>sarı</mark> kontrol edilmeli</p>
+  <div id="tests"></div>
+  <h2>Okunan form</h2>
+  <img id="sheet" alt="Okunan form, baloncuklar kutu içinde">
+</main>
+
+<div id="bar"><div>
+  <!-- Only JPEG and PNG are named, so that an iPhone converts its HEIC photos -->
+  <label class="main">Fotoğraf çek<input type="file" accept="image/jpeg,image/png" capture="environment"></label>
+  <label>Galeri<input type="file" accept="image/jpeg,image/png"></label>
+</div></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const inputs = document.querySelectorAll("input");
+const IDS = [["Telefon", "PhoneNumber", /^phone/], ["Kurum", "KurumNo", /^kurum/], ["Sınav", "ExamNo", /^exam/]];
+const WHY = {
+  multi_marked: "Birden çok işaret",
+  ambiguous: "Karar verilemedi",
+  low_confidence: "Emin değil",
+  blank_low_conf: "Boş gibi",
+};
+// A digit without a mark, or one the service was told to show although it was read
+const why = (label, data) => WHY[data.field_confidence[label].status] || (data.raw_response[label] ? "Kontrol istendi" : "İşaret yok");
+const FAULTS = {
+  blur: "Fotoğraf bulanık: telefonu sabit tutun, yazılar netleşince çekin.",
+  curl: "Kağıt düz durmuyor: kıvrımlarını açıp düz bir yere yatırın.",
+  glare: "Işık kağıtta parlıyor: flaşı kapatın, ışık kaynağından uzaklaşın.",
+  many_uncertain: "Birçok yer kesin okunamadı.",
+};
+const ERRORS = {
+  marker_not_found: "Fotoğrafta form bulunamadı. Kağıdı düzeltip düz bir yere koyun; dört köşesi görünsün, gölge ve parlama olmasın. Sonra yeniden çekin.",
+  invalid_image: "Fotoğraf açılamadı. JPG veya PNG seçin.",
+  invalid_file_type: "Bu dosya türü okunamıyor. JPG veya PNG seçin.",
+  payload_too_large: "Fotoğraf çok büyük. Daha düşük çözünürlükle çekin.",
+  overloaded: "Sunucu şu an dolu. Biraz sonra yeniden deneyin.",
+};
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function say(text, isError) {
+  $("status").textContent = text;
+  $("status").className = isError ? "error" : "soft";
+}
+
+// Where a field lies on the straightened page: the row of a question, the whole block of a number
+function area(label, blocks) {
+  const [, name, number] = label.match(/^(\D+)(\d*)$/);
+  for (const block of Object.values(blocks)) {
+    for (const range of block.fieldLabels) {
+      const [, prefix, first, last] = range.match(/^(\D+)(\d*)(?:\.\.(\d+))?$/);
+      if (prefix !== name || +number < +first || +number > +(last || first)) continue;
+      const [x, y] = block.origin;
+      const count = last ? last - first + 1 : 1;
+      if (name === "q") return [x - 48, y + (number - first) * block.labelsGap - 6, 4 * block.bubblesGap + 80, 36];
+      const along = 9 * block.bubblesGap + 40, across = (count - 1) * block.labelsGap + 40;
+      return [x - 8, y - 8, ...(block.direction === "horizontal" ? [along, across] : [across, along])];
+    }
+  }
+}
+
+function crop([x, y, w, h], url, page) {
+  const node = el("div", undefined, "crop");
+  node.style.aspectRatio = `${w} / ${h}`;
+  node.style.maxWidth = `${w * 1.6}px`;
+  node.style.backgroundImage = `url(${url})`;
+  node.style.backgroundSize = `${(100 * page.naturalWidth) / w}%`;
+  node.style.backgroundPosition = `${(100 * x) / (page.naturalWidth - w)}% ${(100 * y) / (page.naturalHeight - h)}%`;
+  return node;
+}
+
+const place = (label) => `${Math.ceil(label.slice(1) / 40)}. test, soru ${((label.slice(1) - 1) % 40) + 1}`;
+
+async function render(data) {
+  const { response, review_queue: queue, field_confidence: fields } = data;
+  const status = (label) => fields[label].status;
+  const shown = (label) => response[label] || (status(label) === "ambiguous" ? "?" : "–");
+  const url = "data:image/png;base64," + data.aligned_image;
+  const page = new Image();
+  page.src = url;
+  await page.decode();
+
+  $("ids").replaceChildren(...IDS.flatMap(([title, key, pattern]) => {
+    // a digit that was not read keeps its place
+    const digits = Object.keys(fields).filter((label) => pattern.test(label))
+      .sort((a, b) => a.match(/\d*$/)[0] - b.match(/\d*$/)[0]);
+    const value = el("dd"), text = digits.map((label) => data.raw_response[label] || "_").join("");
+    const doubtful = !data.review.fields[key].usable || queue.some((label) => pattern.test(label));
+    value.append(doubtful ? el("mark", text) : text);
+    return [el("dt", title), value];
+  }));
+
+  const faults = data.retake.reasons.map((fault) => FAULTS[fault] || fault);
+  $("advice").hidden = !faults.length;
+  $("advice").textContent = `${faults.join(" ")} Yeniden çekerseniz kontrol edilecek yer azalır.`;
+
+  $("review").hidden = !queue.length;
+  $("reviewTitle").textContent = `Kontrol edilecek ${queue.length} yer`;
+  $("checks").replaceChildren(...queue.map((label) => {
+    const item = el("li"), line = el("p");
+    const id = IDS.find(([, , pattern]) => pattern.test(label));
+    const digit = label.match(/\d+$/);
+    const title = id ? id[0] + (digit ? `, ${digit[0]}. hane` : "") : place(label);
+    const value = id ? data.raw_response[label] || (status(label) === "ambiguous" ? "?" : "–") : shown(label);
+    line.append(el("strong", `${title}: ${value}`), el("span", why(label, data), "soft"));
+    item.append(line);
+    const where = area(label, data.field_blocks);
+    if (where) item.append(crop(where, url, page));
+    return item;
+  }));
+
+  const labels = Object.keys(response).filter((label) => /^q\d+$/.test(label)).sort((a, b) => a.slice(1) - b.slice(1));
+  $("tests").replaceChildren();
+  for (let start = 0; start < labels.length; start += 40) {
+    const test = el("section"), list = el("ol");
+    for (const [i, label] of labels.slice(start, start + 40).entries()) {
+      const row = el("li", undefined, queue.includes(label) ? "check" : "");
+      row.append(el("span", i + 1, "soft"), el("strong", shown(label)));
+      list.append(row);
+    }
+    test.append(el("h2", `${start / 40 + 1}. test`), list);
+    $("tests").append(test);
+  }
+  $("sheet").src = "data:image/png;base64," + data.processed_image;
+
+  const count = (test) => labels.filter(test).length;
+  const unknown = count((label) => shown(label) === "?");
+  say(`${count((label) => response[label])} işaretli, ${count((label) => shown(label) === "–")} boş` +
+    (unknown ? `, ${unknown} karar verilemedi.` : "."));
+}
+
+async function read(file) {
+  inputs.forEach((input) => { input.disabled = true; });
+  $("result").hidden = true;
+  $("advice").hidden = true;
+  URL.revokeObjectURL($("preview").src);
+  $("preview").src = URL.createObjectURL(file);
+  $("preview").hidden = false;
+  say("Okunuyor…");
+  scrollTo(0, 0);
+  const body = new FormData();
+  body.append("image", file);
+  body.append("include_image", "true");
+  body.append("include_aligned", "true");
+  try {
+    const answer = await fetch("/api/omr/process", { method: "POST", body, signal: AbortSignal.timeout(60000) });
+    const data = await answer.json();
+    if (data.status !== "success") {
+      say(ERRORS[data.error_code] || `Okunamadı: ${data.message}`, true);
+      return;
+    }
+    await render(data);
+    $("preview").hidden = true;
+    $("result").hidden = false;
+  } catch (error) {
+    console.error(error);
+    say("Sunucudan sonuç alınamadı. Telefonun aynı Wi-Fi ağında olduğunu kontrol edip yeniden deneyin.", true);
+  } finally {
+    // emptied, so that the same photo can be chosen again
+    inputs.forEach((input) => { input.disabled = false; input.value = ""; });
+  }
+}
+
+inputs.forEach((input) => input.addEventListener("change", () => input.files[0] && read(input.files[0])));
+</script>
+</body>
+</html>

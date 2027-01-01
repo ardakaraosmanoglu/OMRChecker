@@ -1,0 +1,20 @@
+[package]
+name = "omr-imaging"
+description = "Grayscale image primitives: decoding, filters, geometry, connected components"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+zune-jpeg = "0.5"
+zune-core = "0.5"
+png = "0.18"
+hayro = "0.10"
+
+[dev-dependencies]
+proptest = "1"
+
+[lints]
+workspace = true

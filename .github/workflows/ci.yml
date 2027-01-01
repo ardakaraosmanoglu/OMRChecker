@@ -1,0 +1,39 @@
+name: CI
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --workspace --all-features --locked
+      - run: cargo bench --workspace --locked --no-run
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --tag omr-api .
+      - name: Read a sheet and a batch through the container
+        run: |
+          docker run --detach --name omr --publish 8080:8080 omr-api
+          timeout 30 sh -c 'until curl -sf localhost:8080/api/ready; do sleep 1; done'
+          photo=fixtures/images/v2_photo.jpg
+          curl -sf -F image=@$photo localhost:8080/api/omr/process \
+            | jq -e --slurpfile want fixtures/images/v2_photo.json '.raw_response == $want[0]'
+          curl -sf -F image=@$photo -F image=@templates/tyt_v2.pdf localhost:8080/api/omr/batch \
+            | jq -e '.successful == 2'
+          docker exec omr /omr-api health
