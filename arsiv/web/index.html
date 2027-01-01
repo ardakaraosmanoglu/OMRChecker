@@ -1,0 +1,1532 @@
+<!DOCTYPE html>
+<html lang="tr">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OMR Okuyucu - Web Arayüzü</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+
+        .header {
+            text-align: center;
+            color: white;
+            margin-bottom: 30px;
+        }
+
+        .header h1 {
+            font-size: 2.5em;
+            margin-bottom: 10px;
+            text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.3);
+        }
+
+        .header p {
+            font-size: 1.1em;
+            opacity: 0.9;
+        }
+
+        .card {
+            background: white;
+            border-radius: 15px;
+            padding: 30px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+            margin-bottom: 20px;
+        }
+
+        .upload-section {
+            display: grid;
+            gap: 20px;
+        }
+
+        .file-input-group {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .file-input-group label {
+            font-weight: 600;
+            color: #333;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .required {
+            color: #e74c3c;
+        }
+
+        .optional {
+            font-size: 0.85em;
+            color: #7f8c8d;
+            font-weight: normal;
+        }
+
+        input[type="file"] {
+            padding: 10px;
+            border: 2px dashed #667eea;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+
+        input[type="file"]:hover {
+            border-color: #764ba2;
+            background: #f8f9fa;
+        }
+
+        .checkbox-group {
+            display: flex;
+            gap: 20px;
+            margin: 15px 0;
+        }
+
+        .checkbox-group label {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            cursor: pointer;
+        }
+
+        .checkbox-group input[type="checkbox"] {
+            width: 18px;
+            height: 18px;
+            cursor: pointer;
+        }
+
+        .btn {
+            width: 100%;
+            padding: 15px;
+            font-size: 1.1em;
+            font-weight: 600;
+            color: white;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+            margin-top: 10px;
+        }
+
+        .btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(102, 126, 234, 0.4);
+        }
+
+        .btn:active {
+            transform: translateY(0);
+        }
+
+        .btn:disabled {
+            background: #95a5a6;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        .loading {
+            display: none;
+            text-align: center;
+            padding: 30px;
+        }
+
+        .loading.active {
+            display: block;
+        }
+
+        .spinner {
+            border: 4px solid #f3f3f3;
+            border-top: 4px solid #667eea;
+            border-radius: 50%;
+            width: 50px;
+            height: 50px;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 15px;
+        }
+
+        @keyframes spin {
+            0% {
+                transform: rotate(0deg);
+            }
+
+            100% {
+                transform: rotate(360deg);
+            }
+        }
+
+        .processing-timer {
+            margin-top: 20px;
+            padding: 20px;
+            background: linear-gradient(135deg, #667eea15, #764ba215);
+            border-radius: 12px;
+            border: 2px solid #667eea;
+        }
+
+        .timer-display {
+            font-size: 3em;
+            font-weight: bold;
+            color: #667eea;
+            font-family: 'Courier New', monospace;
+            letter-spacing: 2px;
+            text-shadow: 2px 2px 4px rgba(102, 126, 234, 0.3);
+        }
+
+        .timer-label {
+            color: #7f8c8d;
+            font-size: 0.9em;
+            margin-top: 5px;
+            font-weight: 600;
+        }
+
+        .processing-time-card {
+            background: linear-gradient(135deg, #27ae60, #2ecc71);
+            padding: 25px;
+            border-radius: 12px;
+            text-align: center;
+            box-shadow: 0 5px 20px rgba(46, 204, 113, 0.3);
+            margin-bottom: 25px;
+            animation: slideIn 0.5s ease-out;
+        }
+
+        @keyframes slideIn {
+            from {
+                opacity: 0;
+                transform: translateY(-20px);
+            }
+
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        .processing-time-card .time-value {
+            font-size: 3.5em;
+            font-weight: bold;
+            color: white;
+            font-family: 'Courier New', monospace;
+            text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.2);
+            letter-spacing: 2px;
+        }
+
+        .processing-time-card .time-label {
+            color: rgba(255, 255, 255, 0.95);
+            font-size: 1.2em;
+            margin-top: 10px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+
+        .processing-time-card .time-icon {
+            font-size: 2em;
+            margin-bottom: 10px;
+        }
+
+        .results {
+            display: none;
+        }
+
+        .results.active {
+            display: block;
+        }
+
+        .result-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+            padding-bottom: 15px;
+            border-bottom: 2px solid #ecf0f1;
+        }
+
+        .result-header h2 {
+            color: #2c3e50;
+        }
+
+        .status-badge {
+            padding: 8px 16px;
+            border-radius: 20px;
+            font-weight: 600;
+            font-size: 0.9em;
+        }
+
+        .status-success {
+            background: #d4edda;
+            color: #155724;
+        }
+
+        .status-error {
+            background: #f8d7da;
+            color: #721c24;
+        }
+
+        .metadata {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 15px;
+            margin-bottom: 25px;
+            padding: 20px;
+            background: #f8f9fa;
+            border-radius: 8px;
+        }
+
+        .metadata-item {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .metadata-label {
+            font-size: 0.85em;
+            color: #7f8c8d;
+            margin-bottom: 5px;
+        }
+
+        .metadata-value {
+            font-weight: 600;
+            color: #2c3e50;
+            font-size: 1.1em;
+        }
+
+        .answers-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+            gap: 10px;
+            margin-bottom: 20px;
+        }
+
+        .answer-item {
+            padding: 12px;
+            background: #ecf0f1;
+            border-radius: 6px;
+            text-align: center;
+            transition: transform 0.2s;
+        }
+
+        .answer-item:hover {
+            transform: scale(1.05);
+            background: #d5dbdb;
+        }
+
+        .answer-question {
+            font-size: 0.85em;
+            color: #7f8c8d;
+            margin-bottom: 5px;
+        }
+
+        .answer-value {
+            font-weight: 700;
+            color: #667eea;
+            font-size: 1.2em;
+        }
+
+        .answer-value.empty {
+            color: #e74c3c;
+        }
+
+        .processed-image {
+            margin-top: 20px;
+            text-align: center;
+        }
+
+        .processed-image img {
+            max-width: 100%;
+            border-radius: 8px;
+            box-shadow: 0 5px 15px rgba(0, 0, 0, 0.2);
+        }
+
+        .error-message {
+            padding: 20px;
+            background: #f8d7da;
+            border: 1px solid #f5c6cb;
+            border-radius: 8px;
+            color: #721c24;
+        }
+
+        .comparison-table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 20px 0;
+            font-size: 0.95em;
+            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+        }
+
+        .comparison-table thead tr {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            text-align: left;
+            font-weight: 600;
+        }
+
+        .comparison-table th,
+        .comparison-table td {
+            padding: 12px 15px;
+            border: 1px solid #ddd;
+        }
+
+        .comparison-table tbody tr {
+            border-bottom: 1px solid #ddd;
+        }
+
+        .comparison-table tbody tr:nth-of-type(even) {
+            background-color: #f8f9fa;
+        }
+
+        .comparison-table tbody tr:hover {
+            background-color: #e9ecef;
+            cursor: pointer;
+        }
+
+        .match-status {
+            text-align: center;
+            font-size: 1.2em;
+        }
+
+        .match-yes {
+            color: #27ae60;
+        }
+
+        .match-no {
+            color: #e74c3c;
+            font-weight: bold;
+        }
+
+        .comparison-summary {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+            margin-bottom: 20px;
+            padding: 20px;
+            background: #f8f9fa;
+            border-radius: 8px;
+        }
+
+        .summary-item {
+            text-align: center;
+            padding: 15px;
+            background: white;
+            border-radius: 8px;
+            box-shadow: 0 2px 5px rgba(0, 0, 0, 0.1);
+        }
+
+        .summary-value {
+            font-size: 2em;
+            font-weight: bold;
+            color: #667eea;
+        }
+
+        .summary-label {
+            font-size: 0.9em;
+            color: #7f8c8d;
+            margin-top: 5px;
+        }
+
+        .highlight-diff {
+            background-color: #fff3cd !important;
+            font-weight: bold;
+        }
+
+        .info-box {
+            padding: 15px;
+            background: #d1ecf1;
+            border: 1px solid #bee5eb;
+            border-radius: 8px;
+            color: #0c5460;
+            margin-bottom: 20px;
+        }
+
+        .info-box strong {
+            display: block;
+            margin-bottom: 5px;
+        }
+
+        /* ---- Review panel (secondary, collapsed by default) ---- */
+        .review-panel { padding: 0; }
+        .review-panel > summary {
+            cursor: pointer; padding: 16px 24px; font-weight: 600; color: #2c3e50;
+            display: flex; justify-content: space-between; align-items: center;
+        }
+        .review-panel[open] > summary { border-bottom: 1px solid #eee; }
+        .review-panel > :not(summary) { margin-left: 24px; margin-right: 24px; }
+        .review-panel > :last-child { margin-bottom: 24px; }
+        .rv-hint { color: #7f8c8d; font-size: 0.9em; margin-top: 14px; }
+        .rv-badge {
+            background: #667eea; color: white; border-radius: 12px; padding: 2px 10px;
+            font-size: 0.85em;
+        }
+        .rv-badge.alert { background: #e74c3c; }
+        .rv-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 24px; }
+        .rv-toolbar select, .rv-toolbar input {
+            padding: 8px 10px; border: 1px solid #ddd; border-radius: 8px; font-size: 0.9em;
+        }
+        .rv-toolbar input { flex: 1; min-width: 160px; }
+        .rv-btn {
+            padding: 8px 12px; border: 1px solid #667eea; background: white; color: #667eea;
+            border-radius: 8px; cursor: pointer; font-size: 0.9em;
+        }
+        .rv-btn:hover { background: #667eea15; }
+        .rv-danger { border-color: #e74c3c; color: #e74c3c; }
+        .rv-sheet { border: 1px solid #eee; border-radius: 10px; margin-bottom: 8px; }
+        .rv-sheet > summary {
+            cursor: pointer; padding: 10px 14px; display: flex; flex-wrap: wrap;
+            gap: 8px; align-items: center;
+        }
+        .rv-sheet.needs > summary { background: #fff8e1; }
+        .rv-file { font-weight: 600; word-break: break-all; }
+        .rv-tag {
+            font-size: 0.75em; padding: 2px 8px; border-radius: 10px; background: #ecf0f1;
+            color: #2c3e50;
+        }
+        .rv-tag.multi_marked, .rv-tag.processing_error,
+        .rv-tag.marker_not_found, .rv-tag.invalid_image { background: #fdecea; color: #c0392b; }
+        .rv-tag.empty, .rv-tag.incomplete_field { background: #fff3cd; color: #8a6d3b; }
+        .rv-tag.low_confidence { background: #e8eaf6; color: #3949ab; }
+        .rv-tag.ok { background: #e8f5e9; color: #2e7d32; }
+        .rv-table { width: calc(100% - 28px); margin: 0 14px 14px; border-collapse: collapse; font-size: 0.9em; }
+        .rv-table th, .rv-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #f0f0f0; }
+        .rv-table input { width: 90px; padding: 4px 6px; border: 1px solid #ddd; border-radius: 6px; }
+        .rv-table input.changed { border-color: #27ae60; background: #e8f5e9; }
+        .rv-empty { color: #7f8c8d; padding: 14px 0; }
+        .review-notice {
+            padding: 10px 14px; margin-bottom: 16px; background: #fff3cd; color: #8a6d3b;
+            border-left: 4px solid #ffc107; border-radius: 6px;
+        }
+        .review-notice[hidden] { display: none; }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>📝 OMR Okuyucu</h1>
+            <p>OMR kağıdınızı yükleyin ve anında sonuç alın</p>
+        </div>
+
+        <div class="card">
+            <div class="info-box">
+                <strong>ℹ️ Talimatlar:</strong>
+                OMR kağıdı görüntünüzü yükleyin! Şablon, yapılandırma ve işaretçi dosyaları sunucunun varsayılan
+                ayarlarından otomatik olarak yüklenecektir. İsterseniz kendi dosyalarınızı yükleyebilirsiniz.
+            </div>
+
+            <form id="uploadForm" class="upload-section">
+                <div class="file-input-group">
+                    <label>
+                        <span class="required">*</span> OMR Kağıdı Görüntüsü (JPG/PNG)
+                    </label>
+                    <input type="file" id="imageFile" accept="image/jpeg,image/jpg,image/png" required>
+                </div>
+
+                <div class="file-input-group">
+                    <label>
+                        Şablon Dosyası <span class="optional">(isteğe bağlı - sunucudan varsayılan kullanılır)</span>
+                    </label>
+                    <input type="file" id="templateFile" accept="application/json,.json">
+                    <small style="color: #7f8c8d; font-size: 0.85em;">Varsayılan: sunucuda inputs/template.json</small>
+                </div>
+
+                <div class="file-input-group">
+                    <label>
+                        Yapılandırma Dosyası <span class="optional">(isteğe bağlı - sunucudan varsayılan kullanılır)</span>
+                    </label>
+                    <input type="file" id="configFile" accept="application/json,.json">
+                    <small style="color: #7f8c8d; font-size: 0.85em;">Varsayılan: sunucuda inputs/config.json</small>
+                </div>
+
+                <div class="file-input-group">
+                    <label>
+                        İşaretçi Görüntüsü <span class="optional">(isteğe bağlı - sunucudan varsayılan kullanılır)</span>
+                    </label>
+                    <input type="file" id="markerFile" accept="image/jpeg,image/jpg,image/png">
+                    <small style="color: #7f8c8d; font-size: 0.85em;">Varsayılan: sunucuda inputs/omr_marker.jpg</small>
+                </div>
+
+                <div class="checkbox-group">
+                    <label>
+                        <input type="checkbox" id="includeImage">
+                        İşlenmiş görüntüyü yanıta dahil et
+                    </label>
+                    <label>
+                        <input type="checkbox" id="autoAlign">
+                        Otomatik hizalamayı etkinleştir
+                    </label>
+                </div>
+
+                <div class="checkbox-group" style="border-top: 2px solid #ecf0f1; padding-top: 15px; margin-top: 10px;">
+                    <label style="flex: 1;">
+                        <input type="checkbox" id="repeatMode">
+                        <strong>🔁 Tekrarlı İşleme Modu</strong> (Aynı görüntüyü birden fazla kez işleyerek sonuçları karşılaştır)
+                    </label>
+                </div>
+
+                <div id="repeatOptions"
+                    style="display: none; margin-top: 10px; padding: 15px; background: #f8f9fa; border-radius: 8px;">
+                    <label style="display: block; margin-bottom: 10px; font-weight: 600; color: #2c3e50;">
+                        Tekrar sayısı:
+                        <input type="number" id="repeatCount" min="2" max="100" value="3"
+                            style="width: 100px; margin-left: 10px; padding: 5px 10px; border: 2px solid #667eea; border-radius: 5px;">
+                    </label>
+                    <label style="display: block; margin-top: 10px;">
+                        <input type="checkbox" id="showOnlyDifferent" checked
+                            style="width: 18px; height: 18px; margin-right: 8px; cursor: pointer;">
+                        <span style="font-weight: 600; color: #2c3e50;">Sadece farklı cevapları göster</span>
+                        <small style="display: block; margin-left: 26px; color: #7f8c8d; margin-top: 3px;">
+                            Tüm çalıştırmalarda aynı cevaba sahip soruları gizle
+                        </small>
+                    </label>
+                    <small style="color: #7f8c8d; display: block; margin-top: 10px;">
+                        ℹ️ Aynı görüntü birden fazla kez işlenecek. Sonuçlar tutarlılığı kontrol etmek için yan yana karşılaştırılacak.
+                    </small>
+                </div>
+
+                <button type="submit" class="btn" id="submitBtn">
+                    🚀 OMR Kağıdını İşle
+                </button>
+            </form>
+        </div>
+
+        <div class="card loading" id="loadingSection">
+            <div class="spinner"></div>
+            <p style="color: #667eea; font-weight: 600;" id="loadingMessage">Processing your OMR sheet...</p>
+            <p style="color: #7f8c8d; margin-top: 10px;">This may take a few seconds</p>
+            <div class="processing-timer">
+                <div class="timer-display" id="timerDisplay">0.00s</div>
+                <div class="timer-label">⏱️ Processing Time</div>
+            </div>
+        </div>
+
+        <div class="card results" id="resultsSection">
+            <div class="result-header">
+                <h2 id="resultTitle">Results</h2>
+                <span class="status-badge" id="statusBadge"></span>
+            </div>
+
+            <div id="reviewNotice" class="review-notice" hidden></div>
+            <div id="resultContent"></div>
+        </div>
+
+        <details class="card review-panel" id="reviewPanel">
+            <summary>
+                <span>🔎 İnceleme Paneli</span>
+                <span class="rv-badge" id="rvCount">0</span>
+            </summary>
+            <p class="rv-hint">
+                Düşük güvenli, çoklu işaretli veya boş okunan alanlar burada toplanır.
+                Düzeltmeleriniz bu tarayıcıda saklanır; sonuçları CSV/JSON olarak dışa aktarabilirsiniz.
+            </p>
+            <div class="rv-toolbar">
+                <select id="rvFilter" aria-label="Filtre">
+                    <option value="needs">Manuel inceleme gerekenler</option>
+                    <option value="all">Tüm sonuçlar</option>
+                    <option value="multi_marked">Çoklu işaretli</option>
+                    <option value="empty">Boş</option>
+                    <option value="low_confidence">Düşük güven</option>
+                </select>
+                <input type="search" id="rvSearch" placeholder="Dosya veya alan ara…" aria-label="Ara">
+                <button type="button" class="rv-btn" id="rvExportCsv">CSV indir</button>
+                <button type="button" class="rv-btn" id="rvExportJson">JSON indir</button>
+                <button type="button" class="rv-btn rv-danger" id="rvClear">Temizle</button>
+            </div>
+            <div id="rvList"></div>
+        </details>
+    </div>
+
+    <script>
+        // Served by the API itself (/ui): same origin, no CORS needed. Opened from
+        // elsewhere (file://, static host): use the remote API, which must list this
+        // origin in OMR_CORS_ORIGINS.
+        const REMOTE_API_URL = 'http://kcw84c8gc88os088gsg0w84s.91.98.196.233.sslip.io/api/omr/process';
+        const API_URL = location.pathname === '/ui' ? '/api/omr/process' : REMOTE_API_URL;
+
+        // Everything coming from the server or the user goes through esc() before
+        // it is placed into an innerHTML template.
+        function esc(value) {
+            return String(value ?? '').replace(/[&<>"']/g, ch => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[ch]));
+        }
+
+        const form = document.getElementById('uploadForm');
+        const loadingSection = document.getElementById('loadingSection');
+        const resultsSection = document.getElementById('resultsSection');
+        const resultContent = document.getElementById('resultContent');
+        const statusBadge = document.getElementById('statusBadge');
+        const submitBtn = document.getElementById('submitBtn');
+        const timerDisplay = document.getElementById('timerDisplay');
+        const loadingMessage = document.getElementById('loadingMessage');
+
+        let timerInterval = null;
+        let startTime = null;
+
+        function startTimer() {
+            startTime = Date.now();
+            timerInterval = setInterval(() => {
+                const elapsed = ((Date.now() - startTime) / 1000).toFixed(2);
+                timerDisplay.textContent = `${elapsed}s`;
+            }, 10); // Update every 10ms for smooth animation
+        }
+
+        function stopTimer() {
+            if (timerInterval) {
+                clearInterval(timerInterval);
+                timerInterval = null;
+            }
+            return startTime ? ((Date.now() - startTime) / 1000).toFixed(2) : 0;
+        }
+
+        // Toggle repeat options visibility
+        document.getElementById('repeatMode').addEventListener('change', (e) => {
+            const repeatOptions = document.getElementById('repeatOptions');
+            repeatOptions.style.display = e.target.checked ? 'block' : 'none';
+        });
+
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+
+            const imageFile = document.getElementById('imageFile').files[0];
+            const templateFile = document.getElementById('templateFile').files[0];
+            const configFile = document.getElementById('configFile').files[0];
+            const markerFile = document.getElementById('markerFile').files[0];
+            const includeImage = document.getElementById('includeImage').checked;
+            const autoAlign = document.getElementById('autoAlign').checked;
+            const repeatMode = document.getElementById('repeatMode').checked;
+            const repeatCount = parseInt(document.getElementById('repeatCount').value) || 3;
+            const showOnlyDifferent = document.getElementById('showOnlyDifferent').checked;
+
+            if (!imageFile) {
+                alert('Please select an OMR sheet image!');
+                return;
+            }
+
+            // Show loading, hide results, start timer
+            loadingSection.classList.add('active');
+            resultsSection.classList.remove('active');
+            submitBtn.disabled = true;
+            startTimer();
+            Review.clearNotice();
+
+            try {
+                if (repeatMode) {
+                    // Repeat processing mode
+                    await processMultipleTimes(imageFile, templateFile, configFile, markerFile,
+                        includeImage, autoAlign, repeatCount, showOnlyDifferent);
+                } else {
+                    // Single processing mode
+                    await processSingle(imageFile, templateFile, configFile, markerFile,
+                        includeImage, autoAlign);
+                }
+
+                // Scroll to results
+                resultsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+            } catch (error) {
+                stopTimer();
+                loadingSection.classList.remove('active');
+                submitBtn.disabled = false;
+
+                resultContent.innerHTML = `
+                    <div class="error-message">
+                        <strong>❌ Error:</strong><br>
+                        ${esc(error.message)}<br><br>
+                        <strong>Possible causes:</strong><br>
+                        • API server is not running<br>
+                        • Network connection issue<br>
+                        • CORS policy blocking request<br><br>
+                        <strong>Solution:</strong><br>
+                        Make sure the API server is running at http://127.0.0.1:8080
+                    </div>
+                `;
+                resultsSection.classList.add('active');
+            }
+        });
+
+        async function processSingle(imageFile, templateFile, configFile, markerFile, includeImage, autoAlign) {
+            const formData = new FormData();
+            formData.append('image', imageFile);
+
+            if (templateFile) formData.append('template', templateFile);
+            if (configFile) formData.append('config', configFile);
+            if (markerFile) formData.append('marker', markerFile);
+
+            formData.append('include_image', includeImage.toString());
+            formData.append('auto_align', autoAlign.toString());
+
+            const response = await fetch(API_URL, {
+                method: 'POST',
+                body: formData
+            });
+
+            const result = await response.json();
+
+            const elapsedTime = stopTimer();
+            loadingSection.classList.remove('active');
+            submitBtn.disabled = false;
+
+            displayResults(result, elapsedTime);
+            resultsSection.classList.add('active');
+            Review.ingest(result);
+        }
+
+        async function processMultipleTimes(imageFile, templateFile, configFile, markerFile,
+            includeImage, autoAlign, repeatCount, showOnlyDifferent) {
+            const results = [];
+
+            for (let i = 0; i < repeatCount; i++) {
+                loadingMessage.textContent = `Processing attempt ${i + 1} of ${repeatCount}...`;
+
+                const formData = new FormData();
+                formData.append('image', imageFile);
+
+                if (templateFile) formData.append('template', templateFile);
+                if (configFile) formData.append('config', configFile);
+                if (markerFile) formData.append('marker', markerFile);
+
+                formData.append('include_image', includeImage.toString());
+                formData.append('auto_align', autoAlign.toString());
+
+                const response = await fetch(API_URL, {
+                    method: 'POST',
+                    body: formData
+                });
+
+                const result = await response.json();
+                results.push(result);
+
+                // Small delay between requests
+                if (i < repeatCount - 1) {
+                    await new Promise(resolve => setTimeout(resolve, 100));
+                }
+            }
+
+            const elapsedTime = stopTimer();
+            loadingSection.classList.remove('active');
+            submitBtn.disabled = false;
+
+            displayComparisonResults(results, showOnlyDifferent, elapsedTime);
+            resultsSection.classList.add('active');
+            Review.ingest(results[0]); // repeat runs are the same sheet: queue it once
+        }
+
+        function displayComparisonResults(results, showOnlyDifferent = true, elapsedTime = 0) {
+            statusBadge.className = 'status-badge status-success';
+            statusBadge.textContent = `🔁 ${results.length} Tekrar`;
+
+            // Check if all processing succeeded
+            const allSuccess = results.every(r => r.status === 'success');
+
+            if (!allSuccess) {
+                resultContent.innerHTML = `
+                    <div class="error-message">
+                        <strong>⚠️ Bazı işlem denemeleri başarısız oldu</strong><br>
+                        ${results.filter(r => r.status === 'error').length} / ${results.length} deneme başarısız.
+                    </div>
+                `;
+                return;
+            }
+
+            // Identification fields to display separately
+            const idFields = ['PhoneNumber', 'KurumNo', 'ExamNo', 'kurumNo', 'examNo'];
+            const idFieldLabels = {
+                'PhoneNumber': '📱 Telefon Numarası',
+                'KurumNo': '🏢 Kurum Kodu',
+                'ExamNo': '📝 Sınav No',
+                'kurumNo': '🏢 Kurum Kodu',
+                'examNo': '📝 Sınav No'
+            };
+
+            // Collect all unique questions from all results (excluding ID fields for main table)
+            const allQuestions = new Set();
+            const allIdFields = new Set();
+            results.forEach(result => {
+                Object.keys(result.response || {}).forEach(q => {
+                    if (idFields.includes(q)) {
+                        allIdFields.add(q);
+                    } else {
+                        allQuestions.add(q);
+                    }
+                });
+            });
+
+            // Sort questions naturally
+            const sortedQuestions = Array.from(allQuestions).sort((a, b) => {
+                const numA = parseInt(a.replace(/\D/g, '')) || 0;
+                const numB = parseInt(b.replace(/\D/g, '')) || 0;
+                return numA - numB;
+            });
+
+            // Calculate statistics
+            let matchCount = 0;
+            let mismatchCount = 0;
+            const questionStats = {};
+
+            sortedQuestions.forEach(question => {
+                const answers = results.map(r => r.response[question] || '');
+                const uniqueAnswers = new Set(answers);
+                const allMatch = uniqueAnswers.size === 1;
+
+                if (allMatch) {
+                    matchCount++;
+                } else {
+                    mismatchCount++;
+                }
+
+                questionStats[question] = {
+                    answers: answers,
+                    allMatch: allMatch
+                };
+            });
+
+            // Filter questions if showOnlyDifferent is enabled
+            const questionsToShow = showOnlyDifferent
+                ? sortedQuestions.filter(q => !questionStats[q].allMatch)
+                : sortedQuestions;
+
+            // Calculate average processing time
+            const avgTime = (results.reduce((sum, r) => sum + (r.processing_time || 0), 0) / results.length).toFixed(2);
+
+            // Build HTML with processing time card
+            let html = `
+                <div class="processing-time-card">
+                    <div class="time-icon">⏱️</div>
+                    <div class="time-value">${elapsedTime}s</div>
+                    <div class="time-label">Toplam İşlem Süresi</div>
+                </div>
+            `;
+            
+            // Display identification fields comparison if any exist
+            if (allIdFields.size > 0) {
+                html += `<h3 style="margin-bottom: 15px; color: #2c3e50;">🆔 Kimlik Bilgileri Karşılaştırması</h3>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 15px; margin-bottom: 25px;">`;
+                
+                Array.from(allIdFields).forEach(field => {
+                    const label = esc(idFieldLabels[field] || field);
+                    const values = results.map(r => r.response[field] || '-');
+                    const uniqueValues = new Set(values);
+                    const isConsistent = uniqueValues.size === 1;
+                    
+                    html += `
+                        <div style="padding: 15px; background: ${isConsistent ? 'linear-gradient(135deg, #27ae6015, #2ecc7115)' : 'linear-gradient(135deg, #e74c3c15, #c0392b15)'}; border-radius: 12px; border: 2px solid ${isConsistent ? '#27ae60' : '#e74c3c'};">
+                            <div style="font-size: 0.9em; color: #7f8c8d; margin-bottom: 8px;">${label} ${isConsistent ? '✅' : '❌'}</div>
+                            <div style="font-size: 1.4em; font-weight: bold; color: #2c3e50; font-family: 'Courier New', monospace; letter-spacing: 1px;">
+                                ${esc(isConsistent ? values[0] : values.join(' / '))}
+                            </div>
+                        </div>
+                    `;
+                });
+                
+                html += '</div>';
+            }
+            
+            html += `
+                <div class="comparison-summary">
+                    <div class="summary-item">
+                        <div class="summary-value">${results.length}</div>
+                        <div class="summary-label">Toplam Çalıştırma</div>
+                    </div>
+                    <div class="summary-item">
+                        <div class="summary-value">${sortedQuestions.length}</div>
+                        <div class="summary-label">Toplam Soru</div>
+                    </div>
+                    <div class="summary-item">
+                        <div class="summary-value" style="color: #27ae60;">${matchCount}</div>
+                        <div class="summary-label">✅ Tutarlı</div>
+                    </div>
+                    <div class="summary-item">
+                        <div class="summary-value" style="color: #e74c3c;">${mismatchCount}</div>
+                        <div class="summary-label">❌ Tutarsız</div>
+                    </div>
+                    <div class="summary-item">
+                        <div class="summary-value">${((matchCount / sortedQuestions.length) * 100).toFixed(1)}%</div>
+                        <div class="summary-label">Tutarlılık Oranı</div>
+                    </div>
+                    <div class="summary-item">
+                        <div class="summary-value">${avgTime}s</div>
+                        <div class="summary-label">Ort. Süre/Çalıştırma</div>
+                    </div>
+                </div>
+
+                <h3 style="margin-bottom: 15px; color: #2c3e50;">📊 Karşılaştırma Tablosu</h3>
+                ${showOnlyDifferent ? `
+                    <div style="padding: 12px; background: #fff3cd; border-left: 4px solid #ffc107; margin-bottom: 15px; border-radius: 4px;">
+                        <strong>⚠️ Filtrelenmiş Görünüm:</strong> Sadece tutarsız sonuçları olan <strong>${questionsToShow.length}</strong> soru gösteriliyor.
+                        <strong>${matchCount}</strong> eşleşen soru gizlendi.
+                    </div>
+                ` : ''}
+                <p style="color: #7f8c8d; margin-bottom: 15px;">
+                    <strong>Açıklama:</strong>
+                    <span style="color: #27ae60;">✅ = Tüm çalıştırmalar eşleşiyor</span> |
+                    <span style="color: #e74c3c;">❌ = Tutarsız sonuçlar</span> |
+                    <span style="background: #fff3cd; padding: 2px 5px;">Vurgulanan = Farklı cevaplar</span>
+                </p>
+
+                ${questionsToShow.length === 0 ? `
+                    <div style="padding: 30px; text-align: center; background: #d4edda; border-radius: 8px; color: #155724;">
+                        <h3>🎉 Mükemmel Tutarlılık!</h3>
+                        <p style="font-size: 1.1em; margin-top: 10px;">
+                            Tüm ${sortedQuestions.length} soru, ${results.length} çalıştırmada aynı cevaplara sahip.
+                        </p>
+                    </div>
+                ` : `
+                    <div style="overflow-x: auto;">
+                        <table class="comparison-table">
+                            <thead>
+                                <tr>
+                                    <th>Soru</th>
+                                    ${Array.from({ length: results.length }, (_, i) => `<th>Çalıştırma ${i + 1}</th>`).join('')}
+                                    <th>Durum</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${questionsToShow.map(question => {
+                const stat = questionStats[question];
+                const rowClass = stat.allMatch ? '' : 'highlight-diff';
+
+                return `
+                                        <tr class="${rowClass}">
+                                            <td><strong>${esc(question)}</strong></td>
+                                            ${stat.answers.map(answer => {
+                    const displayAnswer = answer && answer.trim() !== '' ? answer : '-';
+                    return `<td>${esc(displayAnswer)}</td>`;
+                }).join('')}
+                                            <td class="match-status ${stat.allMatch ? 'match-yes' : 'match-no'}">
+                                                ${stat.allMatch ? '✅' : '❌'}
+                                            </td>
+                                        </tr>
+                                    `;
+            }).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                `}
+            `;
+
+            // Show metadata from first successful result
+            const firstResult = results[0];
+            const meta = firstResult.metadata || {};
+
+            html += `
+                <h3 style="margin-top: 30px; margin-bottom: 15px; color: #2c3e50;">ℹ️ İşlem Detayları</h3>
+                <div class="metadata">
+                    <div class="metadata-item">
+                        <div class="metadata-label">Dosya Adı</div>
+                        <div class="metadata-value">${esc(firstResult.file_name || 'N/A')}</div>
+                    </div>
+                    <div class="metadata-item">
+                        <div class="metadata-label">Görüntü Boyutları</div>
+                        <div class="metadata-value">${meta.image_dimensions ? esc(meta.image_dimensions.join(' × ')) : 'N/A'}</div>
+                    </div>
+                    <div class="metadata-item">
+                        <div class="metadata-label">Çoklu İşaretleme (Çalıştırma 1)</div>
+                        <div class="metadata-value" style="color: ${meta.multi_marked ? '#e74c3c' : '#27ae60'}">
+                            ${meta.multi_marked ? 'Evet ⚠️' : 'Hayır ✓'}
+                        </div>
+                    </div>
+                </div>
+            `;
+
+            resultContent.innerHTML = html;
+        }
+
+        function displayResults(result, elapsedTime = 0) {
+            if (result.status === 'success') {
+                statusBadge.className = 'status-badge status-success';
+                statusBadge.textContent = '✓ Başarılı';
+
+                const metadata = result.metadata || {};
+                const response = result.response || {};
+                
+                // Separate identification fields from question answers
+                const idFields = ['PhoneNumber', 'KurumNo', 'ExamNo', 'kurumNo', 'examNo'];
+                const idFieldLabels = {
+                    'PhoneNumber': '📱 Telefon Numarası',
+                    'KurumNo': '🏢 Kurum Kodu',
+                    'ExamNo': '📝 Sınav No',
+                    'kurumNo': '🏢 Kurum Kodu',
+                    'examNo': '📝 Sınav No'
+                };
+                
+                const identificationData = {};
+                const questionData = {};
+                
+                Object.keys(response).forEach(key => {
+                    if (idFields.includes(key)) {
+                        identificationData[key] = response[key];
+                    } else {
+                        questionData[key] = response[key];
+                    }
+                });
+                
+                const answersCount = Object.keys(questionData).length;
+
+                let html = `
+                    <div class="processing-time-card">
+                        <div class="time-icon">⏱️</div>
+                        <div class="time-value">${elapsedTime}s</div>
+                        <div class="time-label">İşlem Süresi</div>
+                    </div>
+
+                    <div class="metadata">
+                        <div class="metadata-item">
+                            <div class="metadata-label">Dosya Adı</div>
+                            <div class="metadata-value">${esc(result.file_name || 'N/A')}</div>
+                        </div>
+                        <div class="metadata-item">
+                            <div class="metadata-label">Toplam Soru</div>
+                            <div class="metadata-value">${answersCount}</div>
+                        </div>
+                        <div class="metadata-item">
+                            <div class="metadata-label">API İşlem Süresi</div>
+                            <div class="metadata-value">${esc(result.processing_time || 'N/A')}s</div>
+                        </div>
+                        <div class="metadata-item">
+                            <div class="metadata-label">Çoklu İşaretleme</div>
+                            <div class="metadata-value" style="color: ${metadata.multi_marked ? '#e74c3c' : '#27ae60'}">
+                                ${metadata.multi_marked ? 'Evet ⚠️' : 'Hayır ✓'}
+                            </div>
+                        </div>
+                    </div>
+                `;
+                
+                // Display identification fields if any exist
+                if (Object.keys(identificationData).length > 0) {
+                    html += `
+                        <h3 style="margin-bottom: 15px; color: #2c3e50;">🆔 Kimlik Bilgileri</h3>
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px; margin-bottom: 25px;">
+                    `;
+                    
+                    for (const [key, value] of Object.entries(identificationData)) {
+                        const label = esc(idFieldLabels[key] || key);
+                        const isEmpty = !value || value.trim() === '';
+                        html += `
+                            <div style="padding: 20px; background: linear-gradient(135deg, #667eea15, #764ba215); border-radius: 12px; border: 2px solid #667eea; text-align: center;">
+                                <div style="font-size: 0.9em; color: #7f8c8d; margin-bottom: 8px;">${label}</div>
+                                <div style="font-size: 1.8em; font-weight: bold; color: ${isEmpty ? '#e74c3c' : '#2c3e50'}; font-family: 'Courier New', monospace; letter-spacing: 2px;">
+                                    ${isEmpty ? '-' : esc(value)}
+                                </div>
+                            </div>
+                        `;
+                    }
+                    
+                    html += '</div>';
+                }
+
+                html += `
+                    <h3 style="margin-bottom: 15px; color: #2c3e50;">📋 Cevaplar</h3>
+                    <div class="answers-grid">
+                `;
+
+                // Sort answers naturally (q1, q2, q3, ... q10, q11, ... q100)
+                const sortedQuestions = Object.keys(questionData).sort((a, b) => {
+                    // Extract numbers from question strings
+                    const numA = parseInt(a.replace(/\D/g, '')) || 0;
+                    const numB = parseInt(b.replace(/\D/g, '')) || 0;
+                    return numA - numB;
+                });
+
+                // Display answers in sorted order
+                for (const question of sortedQuestions) {
+                    const answer = questionData[question];
+                    const isEmpty = !answer || answer.trim() === '';
+                    html += `
+                        <div class="answer-item">
+                            <div class="answer-question">${esc(question)}</div>
+                            <div class="answer-value ${isEmpty ? 'empty' : ''}">${isEmpty ? '-' : esc(answer)}</div>
+                        </div>
+                    `;
+                }
+
+                html += '</div>';
+
+                // Display processed image if available
+                if (result.processed_image) {
+                    html += `
+                        <div class="processed-image">
+                            <h3 style="margin-bottom: 15px; color: #2c3e50;">🖼️ Processed Image</h3>
+                            <img src="data:image/png;base64,${esc(result.processed_image)}" alt="Processed OMR Sheet">
+                        </div>
+                    `;
+                }
+
+                resultContent.innerHTML = html;
+
+            } else {
+                statusBadge.className = 'status-badge status-error';
+                statusBadge.textContent = '✗ Error';
+
+                resultContent.innerHTML = `
+                    <div class="error-message">
+                        <strong>❌ Processing Failed</strong><br><br>
+                        <strong>Error:</strong> ${esc(result.message || 'Unknown error')}${result.error_code ? ' (' + esc(result.error_code) + ')' : ''}<br><br>
+                        ${result.file_name ? `<strong>File:</strong> ${esc(result.file_name)}` : ''}
+                    </div>
+                `;
+            }
+        }
+
+        // ---------------------------------------------------------------
+        // Review panel: secondary layer, never blocks the upload -> result flow.
+        // All server/user data is rendered with textContent (no innerHTML).
+        // ---------------------------------------------------------------
+        const Review = (() => {
+          try {
+            const STORAGE_KEY = 'omrReviewQueue.v1';
+            const MAX_SHEETS = 500;
+            const LABELS = {
+                multi_marked: 'Çoklu işaret',
+                empty: 'Boş',
+                low_confidence: 'Düşük güven',
+                ambiguous: 'Belirsiz (eşiğe çok yakın)',
+                blank_low_conf: 'Boş görünüyor, düşük güven',
+                incomplete_field: 'Eksik alan',
+                processing_error: 'İşlem hatası',
+                marker_not_found: 'Köşe işaretleri fotoğrafta tam görünmeli',
+                invalid_image: 'Görüntü okunamadı',
+                ok: 'Tamam'
+            };
+            const $ = id => document.getElementById(id);
+            const label = key => LABELS[key] || key;
+            const naturalSort = (a, b) => a.localeCompare(b, undefined, { numeric: true });
+
+            function el(tag, className, text) {
+                const node = document.createElement(tag);
+                if (className) node.className = className;
+                if (text !== undefined) node.textContent = text;
+                return node;
+            }
+
+            function tag(key) {
+                return el('span', 'rv-tag ' + key.replace(/[^\w-]/g, ''), label(key));
+            }
+
+            let items = load();
+
+            // Null-prototype maps: field names like "toString" must not hit Object.prototype
+            function dict() { return Object.create(null); }
+
+            // Session storage (not local): sheets carry student ids, so they must die with
+            // the tab. It is still editable by anyone: rebuild every item, drop malformed
+            function restore(raw) {
+                const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
+                if (!isObj(raw) || !isObj(raw.fields)) return null;
+                const fields = dict();
+                const corrections = dict();
+                for (const [name, f] of Object.entries(raw.fields)) {
+                    if (name === '__proto__' || !isObj(f)) continue;
+                    fields[name] = {
+                        value: String(f.value ?? ''),
+                        flags: Array.isArray(f.flags) ? f.flags.map(String) : [],
+                        confidence: typeof f.confidence === 'number' ? f.confidence : null
+                    };
+                }
+                for (const [name, v] of Object.entries(isObj(raw.corrections) ? raw.corrections : {})) {
+                    if (name in fields && typeof v === 'string') corrections[name] = v.slice(0, 32);
+                }
+                return {
+                    file_name: String(raw.file_name || '-'),
+                    added: Number(raw.added) || 0,
+                    needs_review: Boolean(raw.needs_review),
+                    reasons: Array.isArray(raw.reasons) ? raw.reasons.map(String) : [],
+                    threshold: typeof raw.threshold === 'number' ? raw.threshold : null,
+                    confidence: typeof raw.confidence === 'number' ? raw.confidence : null,
+                    fields,
+                    corrections
+                };
+            }
+
+            function load() {
+                // Older builds kept the queue (student ids) in the persistent store: purge it
+                try { localStorage.removeItem(STORAGE_KEY); } catch (e) { /* blocked */ }
+                try {
+                    const parsed = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || '[]');
+                    return Array.isArray(parsed) ? parsed.map(restore).filter(Boolean) : [];
+                } catch (e) {
+                    return [];
+                }
+            }
+
+            function save() {
+                try {
+                    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+                } catch (e) { /* storage full/blocked: keep working in memory */ }
+            }
+
+            function normalize(result) {
+                const review = result.review;
+                const fields = dict();
+                for (const [name, f] of Object.entries(review.fields || {})) {
+                    if (name === '__proto__') continue;
+                    const flags = Array.isArray(f && f.flags) ? f.flags.map(String)
+                        : (f && f.flag && f.flag !== 'ok' ? [String(f.flag)] : []);
+                    fields[name] = {
+                        value: String((f && f.value) ?? ''),
+                        flags,
+                        confidence: typeof (f && f.confidence) === 'number' ? f.confidence : null,
+                        status: typeof (f && f.status) === 'string' ? f.status : null
+                    };
+                }
+                return {
+                    file_name: String(result.file_name || '-'),
+                    added: Date.now(),
+                    needs_review: Boolean(review.needs_review),
+                    reasons: Array.isArray(review.reasons) ? review.reasons.map(String) : [],
+                    threshold: typeof review.threshold === 'number' ? review.threshold : null,
+                    confidence: typeof review.confidence === 'number' ? review.confidence : null,
+                    fields,
+                    corrections: dict()
+                };
+            }
+
+            // Accepts a single result or a batch ({results: [...]}); results without a
+            // review block (older server) are skipped.
+            function ingest(result) {
+                const list = result && Array.isArray(result.results) ? result.results : [result];
+                const added = [];
+                for (const r of list) {
+                    if (!r || !r.review) continue;
+                    const item = normalize(r);
+                    const at = items.findIndex(x => x.file_name === item.file_name);
+                    if (at >= 0) {
+                        // same sheet processed again: keep the work already done
+                        // (only when the read value is unchanged: phone photos often reuse
+                        // a file name for a different paper)
+                        const old = items[at];
+                        for (const k of Object.keys(old.corrections)) {
+                            if (k in item.fields && old.fields[k] && old.fields[k].value === item.fields[k].value) {
+                                item.corrections[k] = old.corrections[k];
+                            }
+                        }
+                        items.splice(at, 1);
+                    }
+                    items.push(item);
+                    added.push(item);
+                }
+                if (items.length > MAX_SHEETS) items = items.slice(-MAX_SHEETS);
+                save();
+                render();
+                showNotice(added.filter(i => i.needs_review));
+            }
+
+            function showNotice(flagged) {
+                const box = $('reviewNotice');
+                box.replaceChildren();
+                box.hidden = flagged.length === 0;
+                if (!flagged.length) return;
+                const reasons = [...new Set(flagged.flatMap(i => i.reasons))].map(label).join(', ');
+                const text = flagged.length === 1
+                    ? `⚠️ Manuel inceleme önerilir (${reasons}). `
+                    : `⚠️ ${flagged.length} sonuç için manuel inceleme önerilir (${reasons}). `;
+                box.append(text);
+                const open = el('button', 'rv-btn', 'İnceleme panelini aç');
+                open.type = 'button';
+                open.addEventListener('click', () => {
+                    $('reviewPanel').open = true;
+                    $('reviewPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+                });
+                box.append(open);
+            }
+
+            function clearNotice() {
+                const box = $('reviewNotice');
+                box.replaceChildren();
+                box.hidden = true;
+            }
+
+            // Which fields of a sheet does the current filter/search show?
+            // Returns null when the sheet is hidden.
+            function visibleFields(item, filter, query) {
+                if (filter === 'needs' && !item.needs_review) return null;
+                let names = Object.keys(item.fields);
+                if (filter === 'needs') {
+                    names = names.filter(n => item.fields[n].flags.length > 0);
+                } else if (filter !== 'all') {
+                    names = names.filter(n => item.fields[n].flags.includes(filter));
+                    if (!names.length) return null;
+                }
+                if (query && !item.file_name.toLowerCase().includes(query)) {
+                    names = names.filter(n => {
+                        const hay = [n, item.fields[n].value, item.corrections[n] || ''].join(' ');
+                        return hay.toLowerCase().includes(query);
+                    });
+                    if (!names.length) return null;
+                }
+                return names.sort(naturalSort);
+            }
+
+            function buildTable(item, names) {
+                const table = el('table', 'rv-table');
+                const head = el('tr');
+                ['Alan', 'Okunan', 'Bayrak', 'Güven', 'Düzeltme'].forEach(h => head.append(el('th', '', h)));
+                const thead = el('thead');
+                thead.append(head);
+                table.append(thead);
+                const body = el('tbody');
+                for (const name of names) {
+                    const f = item.fields[name];
+                    const row = el('tr');
+                    row.append(el('td', '', name), el('td', '', f.value.trim() ? f.value : '-'));
+                    const flagCell = el('td');
+                    (f.flags.length ? f.flags : ['ok']).forEach(k => flagCell.append(tag(k), ' '));
+                    const conf = el('td', '', f.confidence === null ? 'n/a' : f.confidence.toFixed(2));
+                    if (f.confidence === null) conf.title = 'Sunucu bu alan için güven skoru döndürmedi';
+                    else if (f.status && f.status !== 'ok') conf.title = label(f.status);
+                    const inputCell = el('td');
+                    const input = el('input');
+                    input.type = 'text';
+                    input.maxLength = 32;
+                    input.setAttribute('aria-label', name + ' düzeltme');
+                    input.value = item.corrections[name] || '';
+                    input.classList.toggle('changed', input.value !== '');
+                    input.addEventListener('input', () => {
+                        const v = input.value.trim();
+                        if (v === '' || v === f.value) delete item.corrections[name];
+                        else item.corrections[name] = v;
+                        input.classList.toggle('changed', name in item.corrections);
+                        save();
+                    });
+                    inputCell.append(input);
+                    row.append(flagCell, conf, inputCell);
+                    body.append(row);
+                }
+                table.append(body);
+                return table;
+            }
+
+            function render() {
+                const filter = $('rvFilter').value;
+                const query = $('rvSearch').value.trim().toLowerCase();
+                const list = $('rvList');
+                list.replaceChildren();
+
+                const pending = items.filter(i => i.needs_review).length;
+                const badge = $('rvCount');
+                badge.textContent = String(pending);
+                badge.classList.toggle('alert', pending > 0);
+
+                let shown = 0;
+                for (const item of [...items].reverse()) {
+                    const names = visibleFields(item, filter, query);
+                    if (names === null) continue;
+                    shown++;
+
+                    const sheet = el('details', 'rv-sheet' + (item.needs_review ? ' needs' : ''));
+                    const summary = el('summary');
+                    summary.append(el('span', 'rv-file', item.file_name));
+                    (item.reasons.length ? item.reasons : ['ok']).forEach(k => summary.append(tag(k)));
+                    const fixed = Object.keys(item.corrections).length;
+                    const meta = [`${names.length} alan`];
+                    if (fixed) meta.push(`${fixed} düzeltme`);
+                    if (item.confidence !== null) meta.push(`güven ${item.confidence.toFixed(2)}`);
+                    summary.append(el('span', 'rv-hint', meta.join(' · ')));
+                    sheet.append(summary);
+
+                    // build the table lazily: sheets can have 100+ fields
+                    sheet.addEventListener('toggle', () => {
+                        if (!sheet.open || sheet.querySelector('table')) return;
+                        if (names.length) sheet.append(buildTable(item, names));
+                        else sheet.append(el('p', 'rv-empty', 'Alan bazında işaretli bir kayıt yok.'));
+                    });
+                    list.append(sheet);
+                }
+                if (!shown) {
+                    list.append(el('p', 'rv-empty',
+                        items.length ? 'Filtreye uyan kayıt yok.' : 'Henüz işlenmiş sonuç yok.'));
+                }
+            }
+
+            // ---- export (corrected values) ----
+            function finalValue(item, name) {
+                return name in item.corrections ? item.corrections[name] : item.fields[name].value;
+            }
+
+            function download(filename, mime, content) {
+                const url = URL.createObjectURL(new Blob([content], { type: mime }));
+                const a = el('a');
+                a.href = url;
+                a.download = filename;
+                document.body.append(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+            }
+
+            function csvCell(value) {
+                let text = String(value ?? '');
+                if (text.length > 1 && /^[=+\-@\t\r]/.test(text)) text = "'" + text; // spreadsheet formula injection
+                return /[",\n\r;]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+            }
+
+            function exportCsv() {
+                const rows = [['file_name', 'field', 'detected', 'corrected', 'final', 'flag', 'confidence', 'needs_review']];
+                for (const item of items) {
+                    for (const name of Object.keys(item.fields).sort(naturalSort)) {
+                        const f = item.fields[name];
+                        rows.push([item.file_name, name, f.value, item.corrections[name] ?? '',
+                            finalValue(item, name), f.flags.join('|') || 'ok',
+                            f.confidence === null ? '' : f.confidence, item.needs_review]);
+                    }
+                }
+                // BOM so Excel reads UTF-8 (Turkish characters) correctly
+                download('omr_inceleme.csv', 'text/csv;charset=utf-8',
+                    '﻿' + rows.map(r => r.map(csvCell).join(',')).join('\r\n'));
+            }
+
+            function exportJson() {
+                const sheets = items.map(item => ({
+                    file_name: item.file_name,
+                    needs_review: item.needs_review,
+                    reasons: item.reasons,
+                    confidence: item.confidence,
+                    fields: Object.fromEntries(Object.keys(item.fields).sort(naturalSort).map(name => [name, {
+                        detected: item.fields[name].value,
+                        corrected: item.corrections[name] ?? null,
+                        final: finalValue(item, name),
+                        flags: item.fields[name].flags,
+                        confidence: item.fields[name].confidence
+                    }]))
+                }));
+                download('omr_inceleme.json', 'application/json',
+                    JSON.stringify({ exported_at: new Date().toISOString(), sheets }, null, 2));
+            }
+
+            $('rvFilter').addEventListener('change', render);
+            $('rvSearch').addEventListener('input', render);
+            $('rvExportCsv').addEventListener('click', exportCsv);
+            $('rvExportJson').addEventListener('click', exportJson);
+            $('rvClear').addEventListener('click', () => {
+                if (items.length && confirm('İnceleme kuyruğu ve düzeltmeler silinsin mi?')) {
+                    items = [];
+                    save();
+                    render();
+                }
+            });
+            render();
+
+            // Secondary layer: a failure here must never break the main upload flow
+            const safe = fn => (...args) => {
+                try { return fn(...args); } catch (e) { console.error('Review panel:', e); }
+            };
+            return { ingest: safe(ingest), clearNotice: safe(clearNotice) };
+          } catch (e) {
+            console.error('Review panel disabled:', e);
+            return { ingest() { }, clearNotice() { } };
+          }
+        })();
+    </script>
+</body>
+
+</html>

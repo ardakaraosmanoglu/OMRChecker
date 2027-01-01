@@ -3,12 +3,21 @@
 # Except .github
 !.github/
 
-# Everything in inputs/ and outputs/
-inputs/*
-outputs/*
+# Rust build output
+/target/
+
+# Private data: real students' sheets, labels and every run output
+/optik-forms/
+/datasets/
+/outputs/
+/inputs/
+/arsiv/inputs/
+/arsiv/outputs/
+**/private/
 
 # Misc
 **/.DS_Store
-**/__pycache__
+**/__pycache__/
 venv/
 OMRChecker.wiki/
+.omx/

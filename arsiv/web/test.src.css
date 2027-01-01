@@ -1,0 +1,22 @@
+/* Build: npm i --no-save --prefix /tmp/tw tailwindcss @tailwindcss/cli
+   NODE_PATH=/tmp/tw/node_modules /tmp/tw/node_modules/.bin/tailwindcss -i web/test.src.css -o web/test.css --minify */
+@import "tailwindcss" source(none);
+@source "./test.html";
+@source "./bulk.html";
+
+@theme {
+  --font-sans: "Avenir Next", "Segoe UI Variable", "Segoe UI", Roboto, sans-serif;
+  --color-desk: #dfe5e8;
+  --color-paper: #ffffff;
+  --color-rule: #c3cdd2;
+  --color-graphite: #25303a;
+  --color-faded: #586771;
+  --color-pen: #1b4fc4;
+  --color-check: #ffe08a;
+  --color-fault: #b3202c;
+}
+
+/* The hidden attribute wins over display utilities */
+[hidden] {
+  display: none !important;
+}

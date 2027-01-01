@@ -1,0 +1,96 @@
+{
+  "sample5/ScanBatch1/camscanner-1.jpg": {
+    "device": "scanner-app",
+    "input_type": "scan",
+    "labeled_by": "visual-agent",
+    "verified": false,
+    "labels": {
+      "Roll": "E204420102",
+      "q6": "08",
+      "q7": "52",
+      "q8": "21",
+      "q9": "85",
+      "q10": "36",
+      "q1": "D",
+      "q2": "C",
+      "q3": "A",
+      "q4": "C",
+      "q5": "B",
+      "q11": "B",
+      "q12": "C",
+      "q13": "A",
+      "q14": "A",
+      "q15": "D",
+      "q16": "C",
+      "q17": "C",
+      "q18": "AD",
+      "q19": "A",
+      "q20": "A",
+      "q21": "D",
+      "q22": ""
+    },
+    "notes": "CamScanner photo-scan; Roll = Medium (E) + 9 digits; q18 has A and D both marked (multi-mark); q22 left blank; bubbles agree with the handwritten boxes."
+  },
+  "sample5/ScanBatch2/camscanner-2.jpg": {
+    "device": "scanner-app",
+    "input_type": "scan",
+    "labeled_by": "visual-agent",
+    "verified": false,
+    "labels": {
+      "Roll": "E204420109",
+      "q6": "01",
+      "q7": "19",
+      "q8": "10",
+      "q9": "10",
+      "q10": "18",
+      "q1": "C",
+      "q2": "C",
+      "q3": "B",
+      "q4": "C",
+      "q5": "C",
+      "q11": "D",
+      "q12": "A",
+      "q13": "D",
+      "q14": "D",
+      "q15": "D",
+      "q16": "C",
+      "q17": "C",
+      "q18": "C",
+      "q19": "C",
+      "q20": "D",
+      "q21": "B",
+      "q22": "A"
+    },
+    "notes": "CamScanner photo-scan; Roll = Medium (E) + 9 digits; the handwritten roll boxes show 214420109 but the bubbles are 204420109 (2nd digit), bubbles used."
+  },
+  "sample6/doc-scans/sample_roll_01.jpg": {
+    "device": "document-scanner",
+    "input_type": "scan",
+    "labeled_by": "visual-agent",
+    "verified": false,
+    "labels": {
+      "Roll": "A0188877Y"
+    },
+    "notes": "flatbed scan; Roll = stu (A) + 7 digits + check_1 (none) + check_2 (Y)."
+  },
+  "sample6/doc-scans/sample_roll_02.jpg": {
+    "device": "document-scanner",
+    "input_type": "scan",
+    "labeled_by": "visual-agent",
+    "verified": false,
+    "labels": {
+      "Roll": "A0203959W"
+    },
+    "notes": "flatbed scan; Roll = stu (A) + 7 digits + check_1 (none) + check_2 (W)."
+  },
+  "sample6/doc-scans/sample_roll_03.jpg": {
+    "device": "document-scanner",
+    "input_type": "scan",
+    "labeled_by": "visual-agent",
+    "verified": false,
+    "labels": {
+      "Roll": "A0204729A"
+    },
+    "notes": "flatbed scan; Roll = stu (A) + 7 digits + check_1 (A) + check_2 (none)."
+  }
+}

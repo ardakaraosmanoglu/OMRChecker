@@ -1,0 +1,232 @@
+{
+  "pageDimensions": [
+    1240,
+    1754
+  ],
+  "bubbleDimensions": [
+    24,
+    24
+  ],
+  "customLabels": {
+    "PhoneNumber": [
+      "phone1..10"
+    ],
+    "KurumNo": [
+      "kurum1..6"
+    ],
+    "ExamNo": [
+      "exam1..4"
+    ]
+  },
+  "preProcessors": [
+    {
+      "name": "CropOnMarkers",
+      "options": {
+        "relativePath": "omr_marker.jpg",
+        "sheetToMarkerWidthRatio": 17,
+        "arucoMarkers": [
+          [
+            47.24,
+            47.24,
+            59.05,
+            59.05
+          ],
+          [
+            1133.71,
+            47.24,
+            59.05,
+            59.05
+          ],
+          [
+            47.24,
+            785.33,
+            59.05,
+            59.05
+          ],
+          [
+            1133.71,
+            785.33,
+            59.05,
+            59.05
+          ],
+          [
+            47.24,
+            1647.43,
+            59.05,
+            59.05
+          ],
+          [
+            1133.71,
+            1647.43,
+            59.05,
+            59.05
+          ],
+          [
+            549.14,
+            47.24,
+            59.05,
+            59.05
+          ],
+          [
+            631.81,
+            47.24,
+            59.05,
+            59.05
+          ],
+          [
+            389.71,
+            1647.43,
+            59.05,
+            59.05
+          ],
+          [
+            791.24,
+            1647.43,
+            59.05,
+            59.05
+          ]
+        ],
+        "tableFrame": [
+          [
+            118,
+            387
+          ],
+          [
+            1122,
+            387
+          ],
+          [
+            1122,
+            1633
+          ],
+          [
+            118,
+            1633
+          ]
+        ]
+      }
+    }
+  ],
+  "fieldBlocks": {
+    "PhoneNumber1": {
+      "fieldType": "QTYPE_INT",
+      "fieldLabels": [
+        "phone1..3"
+      ],
+      "bubblesGap": 26.57,
+      "labelsGap": 33.07,
+      "origin": [
+        129,
+        102
+      ]
+    },
+    "PhoneNumber2": {
+      "fieldType": "QTYPE_INT",
+      "fieldLabels": [
+        "phone4..6"
+      ],
+      "bubblesGap": 26.57,
+      "labelsGap": 33.07,
+      "origin": [
+        237,
+        102
+      ]
+    },
+    "PhoneNumber3": {
+      "fieldType": "QTYPE_INT",
+      "fieldLabels": [
+        "phone7..8"
+      ],
+      "bubblesGap": 26.57,
+      "labelsGap": 33.07,
+      "origin": [
+        345,
+        102
+      ]
+    },
+    "PhoneNumber4": {
+      "fieldType": "QTYPE_INT",
+      "fieldLabels": [
+        "phone9..10"
+      ],
+      "bubblesGap": 26.57,
+      "labelsGap": 33.07,
+      "origin": [
+        420,
+        102
+      ]
+    },
+    "KurumNo": {
+      "fieldType": "QTYPE_INT",
+      "fieldLabels": [
+        "kurum1..6"
+      ],
+      "bubblesGap": 26.57,
+      "labelsGap": 33.95,
+      "origin": [
+        763,
+        102
+      ]
+    },
+    "ExamNo": {
+      "fieldType": "QTYPE_INT",
+      "fieldLabels": [
+        "exam1..4"
+      ],
+      "bubblesGap": 26.57,
+      "labelsGap": 33.95,
+      "origin": [
+        986,
+        102
+      ]
+    },
+    "MCQBlock1": {
+      "fieldType": "QTYPE_MCQ5",
+      "fieldLabels": [
+        "q1..40"
+      ],
+      "bubblesGap": 41.92,
+      "labelsGap": 30.11,
+      "origin": [
+        166,
+        428
+      ]
+    },
+    "MCQBlock2": {
+      "fieldType": "QTYPE_MCQ5",
+      "fieldLabels": [
+        "q41..80"
+      ],
+      "bubblesGap": 41.92,
+      "labelsGap": 30.11,
+      "origin": [
+        411,
+        428
+      ]
+    },
+    "MCQBlock3": {
+      "fieldType": "QTYPE_MCQ5",
+      "fieldLabels": [
+        "q81..120"
+      ],
+      "bubblesGap": 41.92,
+      "labelsGap": 30.11,
+      "origin": [
+        680,
+        428
+      ]
+    },
+    "MCQBlock4": {
+      "fieldType": "QTYPE_MCQ5",
+      "fieldLabels": [
+        "q121..160"
+      ],
+      "bubblesGap": 41.92,
+      "labelsGap": 30.11,
+      "origin": [
+        925,
+        428
+      ]
+    }
+  }
+}

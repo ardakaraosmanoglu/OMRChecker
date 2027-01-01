@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Optik form karşılaştırma</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/test.css">
+</head>
+<body class="flex min-h-dvh flex-col bg-desk font-sans text-sm text-graphite lg:h-dvh">
+
+<header class="flex flex-wrap items-center gap-x-5 gap-y-2 bg-paper px-5 py-3">
+  <h1 class="text-lg font-semibold">Optik form karşılaştırma</h1>
+  <p id="status" role="status" aria-live="polite" class="min-w-0 flex-1 text-faded"></p>
+  <button id="next" type="button" hidden class="cursor-pointer rounded-md bg-check px-3 py-2 font-semibold hover:brightness-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen"></button>
+  <label class="cursor-pointer rounded-md bg-pen px-4 py-2 font-semibold text-white hover:brightness-110 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-pen has-disabled:cursor-wait has-disabled:opacity-60">
+    Fotoğraf seç
+    <input id="file" type="file" accept="image/jpeg,image/png" class="sr-only">
+  </label>
+</header>
+
+<label id="empty" for="file" class="m-5 flex flex-1 cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-faded/50 p-8 text-center hover:border-pen">
+  <span class="text-2xl font-semibold">Optik form fotoğrafını buraya bırakın</span>
+  <span class="text-faded">ya da seçmek için tıklayın. JPG veya PNG, formun tamamı görünsün.</span>
+</label>
+
+<main id="result" hidden class="grid min-h-0 flex-1 gap-4 p-4 lg:grid-cols-2">
+  <section aria-label="Belge" class="flex min-h-0 min-w-0 flex-col gap-2">
+    <div class="flex h-9 items-center justify-between gap-4">
+      <div class="flex rounded-md bg-rule/60 p-0.5 font-medium">
+        <button type="button" data-view="sheet" class="cursor-pointer rounded px-3 py-1 aria-pressed:bg-paper focus-visible:outline-2 focus-visible:outline-pen">Okunan form</button>
+        <button type="button" data-view="photo" class="cursor-pointer rounded px-3 py-1 aria-pressed:bg-paper focus-visible:outline-2 focus-visible:outline-pen">Yüklenen fotoğraf</button>
+      </div>
+      <label class="flex items-center gap-2 text-faded">Yakınlık
+        <input id="zoom" type="range" min="50" max="300" step="10" value="100" class="w-28 accent-pen">
+      </label>
+    </div>
+    <div id="pane" class="relative max-h-[75dvh] min-h-0 flex-1 overflow-auto rounded-lg bg-paper lg:max-h-none">
+      <div id="page" class="relative mx-auto">
+        <img id="sheet" class="block w-full max-w-none cursor-pointer" alt="Okunan form, işaretli baloncuklar koyu kareyle gösterilir">
+        <img id="photo" class="block w-full max-w-none cursor-pointer" alt="Yüklenen fotoğrafın kesilmiş hali, üzerinde çizim yok">
+        <div id="marker" hidden class="pointer-events-none absolute rounded border-2 border-pen bg-pen/10"></div>
+      </div>
+    </div>
+  </section>
+
+  <section aria-label="Okunan cevaplar" class="flex min-h-0 min-w-0 flex-col gap-2">
+    <dl id="ids" class="flex min-h-9 flex-wrap items-center gap-x-6 gap-y-1"></dl>
+    <div class="min-h-0 flex-1 overflow-auto rounded-lg bg-paper p-2">
+      <div id="tests" class="grid min-h-full grid-cols-1 gap-x-3 gap-y-6 min-[420px]:grid-cols-2 xl:grid-cols-4"></div>
+    </div>
+    <p class="text-xs text-faded">
+      <span class="rounded-sm bg-check px-1 text-graphite">Sarı</span> kontrol önerilir,
+      <span class="font-bold text-fault">kırmızı</span> birden çok işaret, – boş.
+      Satıra tıklayın, formda yeri gösterilsin. Yukarı ve aşağı oklarla ilerleyin.
+    </p>
+  </section>
+</main>
+
+<script>
+// Both images have the template's page size; where the rows lie comes with each result
+// (field_blocks), because the two printed sheets differ.
+const PAGE = { width: 1240, height: 1754 };
+const TESTS = ["Türkçe", "Sosyal Bilimler", "Temel Matematik", "Fen Bilimleri"].map((name) => ({ name }));
+const BUBBLE = 22, ROWS = 40;
+const IDS = [["Telefon", "PhoneNumber", /^phone/i], ["Kurum", "KurumNo", /^kurum/i], ["Sınav", "ExamNo", /^exam/i]];
+const ERRORS = {
+  marker_not_found: "Fotoğrafta form bulunamadı. Formun tamamı görünecek şekilde, düz ve net bir fotoğraf çekin.",
+  invalid_image: "Dosya açılamadı. JPG veya PNG bir fotoğraf seçin.",
+};
+const $ = (id) => document.getElementById(id);
+const views = document.querySelectorAll("[data-view]");
+let rows = [], flagged = [], current = -1, busy = false;
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function say(text, isError) {
+  $("status").textContent = text;
+  $("status").className = "min-w-0 flex-1 " + (isError ? "font-semibold text-fault" : "text-faded");
+}
+
+function show(view) {
+  $("sheet").hidden = view !== "sheet";
+  $("photo").hidden = view !== "photo";
+  $("marker").hidden = current < 0;
+  views.forEach((b) => b.setAttribute("aria-pressed", b.dataset.view === view));
+}
+
+function select(index, scrollSheet) {
+  if (!rows[index]) return;
+  if (rows[current]) {
+    rows[current].removeAttribute("aria-current");
+    rows[current].tabIndex = -1;
+  }
+  current = index;
+  rows[index].setAttribute("aria-current", "true");
+  rows[index].tabIndex = 0;
+  const test = TESTS[Math.floor(index / ROWS)];
+  const top = test.y + (index % ROWS) * test.gap;
+  const style = $("marker").style;
+  style.left = (100 * (test.x - 50)) / PAGE.width + "%";
+  style.width = (100 * (test.width + 58)) / PAGE.width + "%";
+  style.top = (100 * (top - 5)) / PAGE.height + "%";
+  style.height = (100 * (BUBBLE + 10)) / PAGE.height + "%";
+  $("marker").hidden = false;
+  if (scrollSheet) {
+    const pane = $("pane"), marker = $("marker");
+    pane.scrollTo({
+      top: marker.offsetTop - pane.clientHeight / 2,
+      left: marker.offsetLeft + marker.offsetWidth / 2 - pane.clientWidth / 2,
+    });
+  }
+  rows[index].focus({ preventScroll: true });
+  rows[index].scrollIntoView({ block: "nearest" });
+}
+
+function row(index, value, needsCheck) {
+  const multi = value.length > 1;
+  const number = (index % ROWS) + 1;
+  const button = el("button",
+    "flex min-h-[17px] w-full flex-1 cursor-pointer items-center gap-1.5 rounded px-1 text-[13px] leading-none tabular-nums " +
+    "outline-pen hover:outline-1 aria-[current=true]:outline-2 focus-visible:outline-2 " + (needsCheck ? "bg-check" : ""));
+  button.type = "button";
+  button.tabIndex = index ? -1 : 0;
+  button.setAttribute("aria-label", `${TESTS[Math.floor(index / ROWS)].name} ${number}: ${value || "boş"}` +
+    (multi ? ", birden çok işaret" : "") + (needsCheck ? ", kontrol önerilir" : ""));
+  button.append(el("span", "w-5 shrink-0 text-right font-medium text-faded", number));
+  const bubbles = el("span", "flex flex-1 justify-between");
+  for (const letter of "ABCDE") {
+    bubbles.append(el("span", "grid size-4 place-items-center rounded-full border text-[9px] " +
+      (!value.includes(letter) ? "border-rule text-faded"
+        : multi ? "border-fault bg-fault font-bold text-white"
+        : "border-graphite bg-graphite font-bold text-white"), letter));
+  }
+  button.append(bubbles, el("span", "w-5 shrink-0 text-center font-bold " + (multi ? "text-fault" : ""), value || "–"));
+  button.addEventListener("click", () => select(index, true));
+  return button;
+}
+
+function render(data) {
+  const answers = data.response;
+  const queue = data.review_queue || [];
+  TESTS.forEach((test, i) => {
+    const block = data.field_blocks["MCQBlock" + (i + 1)];
+    [test.x, test.y] = block.origin;
+    test.gap = block.labelsGap;
+    test.width = 4 * block.bubblesGap + BUBBLE;
+  });
+  $("ids").replaceChildren(...IDS.map(([label, key, pattern]) => {
+    const item = el("div", "flex items-baseline gap-2 rounded px-1 " + (queue.some((k) => pattern.test(k)) ? "bg-check" : ""));
+    item.append(el("dt", "text-faded", label), el("dd", "text-base font-semibold tabular-nums", answers[key] || "–"));
+    return item;
+  }));
+
+  rows = [];
+  flagged = [];
+  current = -1;
+  $("tests").replaceChildren(...TESTS.map(({ name }, block) => {
+    const column = el("div", "flex flex-col");
+    column.append(el("h2", "pb-1 font-semibold", name));
+    for (let i = block * ROWS; i < (block + 1) * ROWS; i++) {
+      const key = "q" + (i + 1);
+      const needsCheck = queue.includes(key);
+      if (needsCheck) flagged.push(i);
+      rows.push(row(i, answers[key] || "", needsCheck));
+      column.append(rows[i]);
+    }
+    return column;
+  }));
+
+  const marked = rows.filter((_, i) => answers["q" + (i + 1)]).length;
+  say(`${marked} soru işaretli, ${rows.length - marked} soru boş. ${data.processing_time} saniyede okundu.`);
+  $("next").textContent = `Kontrol edilecek ${flagged.length} soru`;
+  $("next").hidden = !flagged.length;
+  $("marker").hidden = true;
+  $("sheet").src = "data:image/png;base64," + data.processed_image;
+  $("photo").src = "data:image/png;base64," + data.aligned_image;
+}
+
+async function read(file) {
+  if (!file || busy) return;
+  busy = $("file").disabled = true;
+  $("next").hidden = true;
+  $("result").hidden = true;
+  $("empty").hidden = true;
+  say("Okunuyor…");
+  const body = new FormData();
+  body.append("image", file);
+  body.append("include_image", "true");
+  body.append("include_aligned", "true");
+  try {
+    const data = await (await fetch("/api/omr/process", { method: "POST", body })).json();
+    if (data.status !== "success") {
+      say(ERRORS[data.error_code] || "Okunamadı: " + (data.message || data.error || "bilinmeyen hata"), true);
+      $("empty").hidden = false;
+      return;
+    }
+    render(data);
+    $("result").hidden = false;
+    $("pane").scrollTo(0, 0);
+  } catch (error) {
+    say("Sunucudan yanıt alınamadı: " + error.message, true);
+    $("empty").hidden = false;
+  } finally {
+    busy = $("file").disabled = false;
+    $("file").value = "";
+  }
+}
+
+$("file").addEventListener("change", (event) => read(event.target.files[0]));
+document.addEventListener("dragover", (event) => event.preventDefault());
+document.addEventListener("drop", (event) => {
+  event.preventDefault();
+  read(event.dataTransfer.files[0]);
+});
+views.forEach((b) => b.addEventListener("click", () => show(b.dataset.view)));
+$("zoom").addEventListener("input", (event) => { $("page").style.width = event.target.value + "%"; });
+$("next").addEventListener("click", () => select(flagged.find((i) => i > current) ?? flagged[0], true));
+$("tests").addEventListener("keydown", (event) => {
+  const step = { ArrowDown: 1, ArrowUp: -1, ArrowRight: ROWS, ArrowLeft: -ROWS }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  select(Math.max(current, 0) + step, true);
+});
+$("page").addEventListener("click", (event) => {
+  const x = (event.offsetX / event.target.clientWidth) * PAGE.width;
+  const y = (event.offsetY / event.target.clientHeight) * PAGE.height;
+  const block = TESTS.findIndex((t) => x >= t.x - 50 && x < t.x + t.width + 8);
+  if (block < 0) return;
+  const line = Math.round((y - TESTS[block].y - BUBBLE / 2) / TESTS[block].gap);
+  if (line >= 0 && line < ROWS) select(block * ROWS + line, false);
+});
+show("sheet");
+</script>
+</body>
+</html>

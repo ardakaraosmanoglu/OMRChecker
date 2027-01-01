@@ -1,0 +1,1064 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "OMR Checker API",
+    "version": "2.0.0",
+    "description": "Reads marked answer sheets from photos, scans and PDF files.",
+    "license": {
+      "name": "MIT",
+      "identifier": "MIT"
+    }
+  },
+  "paths": {
+    "/": {
+      "get": {
+        "operationId": "index",
+        "summary": "Name, version and routes",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/health": {
+      "get": {
+        "operationId": "health",
+        "summary": "The process is alive",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "const": "healthy"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "service"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ready": {
+      "get": {
+        "operationId": "ready",
+        "summary": "New work is accepted",
+        "responses": {
+          "200": {
+            "description": "Ready",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "const": "ready"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Shutting down or full",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "const": "not_ready"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/openapi.json": {
+      "get": {
+        "operationId": "openapi",
+        "summary": "This document",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/omr/process": {
+      "post": {
+        "operationId": "process",
+        "summary": "Read one or several sheets",
+        "parameters": [
+          {
+            "name": "format",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "csv"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "image": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "binary"
+                    },
+                    "description": "PNG, JPEG or PDF. Repeat the part to send several; every page of a PDF is one sheet. The name needs one of these endings; whether a picture is PNG or JPEG is told by its content."
+                  },
+                  "template": {
+                    "type": "string",
+                    "description": "Template as a JSON file or as text. Without it the two built-in TYT sheets are recognised."
+                  },
+                  "marker": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "PNG or JPEG of the picture at the sheet's corners, for templates that use one"
+                  },
+                  "config": {
+                    "type": "string",
+                    "description": "JSON object of the previous version. Must be valid, has no effect."
+                  },
+                  "include_image": {
+                    "type": "string",
+                    "description": "true: add processed_image",
+                    "default": "false"
+                  },
+                  "include_aligned": {
+                    "type": "string",
+                    "description": "true: add aligned_image and field_blocks; only for a single sheet",
+                    "default": "false"
+                  },
+                  "auto_align": {
+                    "type": "string",
+                    "description": "Accepted for old clients; alignment is always on",
+                    "default": "false"
+                  },
+                  "format": {
+                    "type": "string",
+                    "enum": [
+                      "json",
+                      "csv"
+                    ]
+                  }
+                },
+                "required": [
+                  "image"
+                ]
+              }
+            },
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DirectoryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One result for one sheet, otherwise a batch. A sheet that could not be read is also answered with 200 and status error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Reading"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Failure"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Batch"
+                    }
+                  ]
+                }
+              },
+              "text/csv": {
+                "schema": {
+                  "type": "string",
+                  "description": "A row per sheet. For one sheet a column per field, then needs_review, review_reasons, review_fields and retake_reasons (lists separated by semicolons; omr_ in front when the template has a field of that name); for several the objects of the JSON answer in the cells"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request or one of its files is unusable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Directory mode is off, or the directory lies outside its root",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Directory not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Too many bytes, images or pages",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too many requests at once; see Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Took longer than OMR_TIMEOUT_SECONDS",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/omr/batch": {
+      "post": {
+        "operationId": "batch",
+        "summary": "The same as /api/omr/process",
+        "parameters": [
+          {
+            "name": "format",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "csv"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "image": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "binary"
+                    },
+                    "description": "PNG, JPEG or PDF. Repeat the part to send several; every page of a PDF is one sheet. The name needs one of these endings; whether a picture is PNG or JPEG is told by its content."
+                  },
+                  "template": {
+                    "type": "string",
+                    "description": "Template as a JSON file or as text. Without it the two built-in TYT sheets are recognised."
+                  },
+                  "marker": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "PNG or JPEG of the picture at the sheet's corners, for templates that use one"
+                  },
+                  "config": {
+                    "type": "string",
+                    "description": "JSON object of the previous version. Must be valid, has no effect."
+                  },
+                  "include_image": {
+                    "type": "string",
+                    "description": "true: add processed_image",
+                    "default": "false"
+                  },
+                  "include_aligned": {
+                    "type": "string",
+                    "description": "true: add aligned_image and field_blocks; only for a single sheet",
+                    "default": "false"
+                  },
+                  "auto_align": {
+                    "type": "string",
+                    "description": "Accepted for old clients; alignment is always on",
+                    "default": "false"
+                  },
+                  "format": {
+                    "type": "string",
+                    "enum": [
+                      "json",
+                      "csv"
+                    ]
+                  }
+                },
+                "required": [
+                  "image"
+                ]
+              }
+            },
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DirectoryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One result for one sheet, otherwise a batch. A sheet that could not be read is also answered with 200 and status error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Reading"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Failure"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Batch"
+                    }
+                  ]
+                }
+              },
+              "text/csv": {
+                "schema": {
+                  "type": "string",
+                  "description": "A row per sheet. For one sheet a column per field, then needs_review, review_reasons, review_fields and retake_reasons (lists separated by semicolons; omr_ in front when the template has a field of that name); for several the objects of the JSON answer in the cells"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request or one of its files is unusable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Directory mode is off, or the directory lies outside its root",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Directory not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Too many bytes, images or pages",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too many requests at once; see Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Took longer than OMR_TIMEOUT_SECONDS",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/omr/validate-template": {
+      "post": {
+        "operationId": "validateTemplate",
+        "summary": "Check a template without reading anything",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "template": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "required": [
+                  "template"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Checked; see valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "const": "success"
+                    },
+                    "valid": {
+                      "type": "boolean"
+                    },
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "warnings": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "valid",
+                    "errors",
+                    "warnings"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No template, or not a JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Too many bytes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too many requests at once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Took too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "const": "error"
+          },
+          "error_code": {
+            "type": "string",
+            "enum": [
+              "bad_request",
+              "directory_mode_disabled",
+              "directory_not_allowed",
+              "directory_not_found",
+              "empty_file",
+              "internal_error",
+              "invalid_directory",
+              "invalid_file_type",
+              "invalid_image",
+              "invalid_json",
+              "invalid_parameter",
+              "invalid_request_format",
+              "invalid_template",
+              "method_not_allowed",
+              "missing_directory",
+              "missing_image",
+              "missing_template",
+              "not_found",
+              "overloaded",
+              "payload_too_large",
+              "timeout",
+              "too_many_images"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "details": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "status",
+          "error_code",
+          "message"
+        ]
+      },
+      "DirectoryRequest": {
+        "type": "object",
+        "properties": {
+          "directory": {
+            "type": "string",
+            "description": "Folder below OMR_ALLOWED_DIR with template.json and pictures"
+          },
+          "include_image": {
+            "type": "boolean"
+          },
+          "auto_align": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "directory"
+        ]
+      },
+      "Bubble": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "intensity": {
+            "type": "number",
+            "description": "Mean brightness inside, 0 black to 255"
+          },
+          "marked": {
+            "type": "boolean"
+          },
+          "confidence": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "value",
+          "intensity",
+          "marked",
+          "confidence"
+        ]
+      },
+      "Field": {
+        "type": "object",
+        "properties": {
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "multi_marked",
+              "ambiguous",
+              "low_confidence",
+              "blank_low_conf"
+            ],
+            "description": "ok: decided (an empty value is a blank answer). multi_marked: several marks, all in the value. ambiguous: cannot be told, the value is left empty. low_confidence, blank_low_conf: decided, but a person should look."
+          },
+          "bubbles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Bubble"
+            }
+          }
+        },
+        "required": [
+          "confidence",
+          "status",
+          "bubbles"
+        ]
+      },
+      "Review": {
+        "type": "object",
+        "properties": {
+          "needs_review": {
+            "type": "boolean"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "multi_marked",
+                "low_confidence",
+                "incomplete_field",
+                "processing_error",
+                "marker_not_found",
+                "invalid_image"
+              ]
+            }
+          },
+          "threshold": {
+            "type": "number",
+            "description": "OMR_REVIEW_THRESHOLD: fields with a lower confidence are reviewed in addition to those whose status is not ok"
+          },
+          "confidence": {
+            "type": "null"
+          },
+          "fields": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string"
+                },
+                "flag": {
+                  "type": "string",
+                  "enum": [
+                    "ok",
+                    "multi_marked",
+                    "low_confidence",
+                    "empty"
+                  ]
+                },
+                "flags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "ok",
+                      "multi_marked",
+                      "low_confidence",
+                      "empty"
+                    ]
+                  }
+                },
+                "confidence": {
+                  "type": "number"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "ok",
+                    "multi_marked",
+                    "ambiguous",
+                    "low_confidence",
+                    "blank_low_conf"
+                  ],
+                  "description": "The most severe status of the parts. A joined number with a blank digit is at least blank_low_conf. The value of a joined number with an ambiguous digit holds the other digits: look at usable. ok does not exclude a confidence below the threshold: then flag is low_confidence. ok: decided (an empty value is a blank answer). multi_marked: several marks, all in the value. ambiguous: cannot be told, the value is left empty. low_confidence, blank_low_conf: decided, but a person should look."
+                },
+                "digits": {
+                  "type": "array",
+                  "items": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "description": "Only for joined fields: what every printed place says, null where nothing could be read. Several marks give several characters"
+                },
+                "usable": {
+                  "type": "boolean",
+                  "description": "Only for joined fields: every place has exactly one mark that was read without doubt"
+                }
+              },
+              "required": [
+                "value",
+                "flag",
+                "flags",
+                "confidence",
+                "status"
+              ]
+            }
+          }
+        },
+        "required": [
+          "needs_review",
+          "reasons",
+          "threshold",
+          "confidence",
+          "fields"
+        ]
+      },
+      "Reading": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "const": "success"
+          },
+          "file_name": {
+            "type": "string"
+          },
+          "response": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Answers and joined fields such as a phone number, always as text: leading zeros stay. Match a person or an exam by a joined field only when review.fields.<name>.usable is true: a missing digit moves the digits after it"
+          },
+          "raw_response": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Every question and digit on its own"
+          },
+          "field_confidence": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Field"
+            }
+          },
+          "review_queue": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Labels a person has to look at: status is not ok, confidence is below OMR_REVIEW_THRESHOLD, or a digit of a joined number is blank"
+          },
+          "photo_warnings": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "blur",
+                "curl",
+                "glare"
+              ]
+            },
+            "description": "Faults of the photo; a new one is likely to need fewer answers checked. Empty for a good photo"
+          },
+          "retake": {
+            "$ref": "#/components/schemas/Retake"
+          },
+          "metadata": {
+            "type": "object",
+            "properties": {
+              "multi_marked": {
+                "type": "boolean"
+              },
+              "multi_marked_count": {
+                "type": "integer",
+                "description": "1 when any field has several marks, as in the previous version"
+              },
+              "multi_roll": {
+                "type": "boolean"
+              },
+              "image_dimensions": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                },
+                "description": "Height, width"
+              },
+              "template": {
+                "type": "string",
+                "enum": [
+                  "tyt_v1",
+                  "tyt_v2",
+                  "custom"
+                ],
+                "description": "The built-in sheet that was recognised, or custom for a template that was sent"
+              }
+            },
+            "required": [
+              "multi_marked",
+              "multi_marked_count",
+              "multi_roll",
+              "image_dimensions",
+              "template"
+            ]
+          },
+          "review": {
+            "$ref": "#/components/schemas/Review"
+          },
+          "processed_image": {
+            "type": "string",
+            "contentEncoding": "base64",
+            "contentMediaType": "image/png"
+          },
+          "aligned_image": {
+            "type": "string",
+            "contentEncoding": "base64",
+            "contentMediaType": "image/png"
+          },
+          "field_blocks": {
+            "type": "object"
+          },
+          "processing_time": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "status",
+          "file_name",
+          "response",
+          "raw_response",
+          "field_confidence",
+          "review_queue",
+          "photo_warnings",
+          "metadata",
+          "review",
+          "retake"
+        ]
+      },
+      "Failure": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "const": "error"
+          },
+          "file_name": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": "string",
+            "enum": [
+              "marker_not_found",
+              "invalid_image",
+              "processing_failed"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "retake": {
+            "$ref": "#/components/schemas/Retake"
+          },
+          "details": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "review": {
+            "$ref": "#/components/schemas/Review"
+          },
+          "processing_time": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "status",
+          "file_name",
+          "error_code",
+          "message",
+          "review",
+          "retake"
+        ]
+      },
+      "Batch": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "const": "success"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "successful": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "review_count": {
+            "type": "integer"
+          },
+          "review_queue": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "file_name": {
+                  "type": "string"
+                },
+                "reasons": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "file_name",
+                "reasons"
+              ]
+            }
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/Reading"
+                },
+                {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              ]
+            }
+          },
+          "processing_time": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "status",
+          "total",
+          "successful",
+          "failed",
+          "review_count",
+          "review_queue",
+          "results",
+          "processing_time"
+        ]
+      },
+      "Retake": {
+        "type": "object",
+        "description": "Whether a new photo of the sheet is likely to help more than checking this one",
+        "properties": {
+          "recommended": {
+            "type": "boolean"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "blur",
+                "curl",
+                "glare",
+                "many_uncertain",
+                "marker_not_found",
+                "invalid_image"
+              ]
+            },
+            "description": "blur, curl, glare: as in photo_warnings. many_uncertain: more than 15 % of the fields could not be told for sure"
+          }
+        },
+        "required": [
+          "recommended",
+          "reasons"
+        ]
+      }
+    }
+  }
+}
